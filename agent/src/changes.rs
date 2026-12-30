@@ -1,6 +1,6 @@
-//! Asks the operating system whether anything changed, so quiet hours need no full scan.
+//! Asks the operating system what changed, so most backups need no full scan.
 //!
-//! This only ever answers "nothing changed" when it is sure. Any doubt means scan.
+//! This only gives a list when it is sure the list is whole. Any doubt means scan.
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -13,9 +13,20 @@ pub struct Marker {
     histories: Vec<String>,
 }
 
+/// Something happened to a path. The system merges events, so these can overstate, not understate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Edit {
+    pub path: PathBuf,
+    /// Moved here, or away from here.
+    pub renamed: bool,
+    pub created: bool,
+    /// Only permissions, tags, or similar changed.
+    pub metadata_only: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Changes {
-    Paths(Vec<PathBuf>),
+    Edits(Vec<Edit>),
     /// The history is missing or incomplete.
     Unknown,
 }
@@ -35,10 +46,11 @@ pub fn since(_sources: &[PathBuf], _marker: &Marker) -> Changes {
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use super::{Changes, Marker};
+    use super::{Changes, Edit, Marker};
     use core_foundation::array::{CFArray, CFArrayRef};
     use core_foundation::base::{CFRelease, CFTypeRef, TCFType};
     use core_foundation::string::{CFString, CFStringRef};
+    use std::collections::HashMap;
     use std::ffi::{CStr, OsStr, c_char, c_void};
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
@@ -60,6 +72,12 @@ mod macos {
     const HISTORY_DONE: u32 = 0x10;
     /// Must scan subfolders, dropped events, wrapped ids, source moved, volume mounted or unmounted.
     const UNSURE: u32 = 0x01 | 0x02 | 0x04 | 0x08 | 0x20 | 0x40 | 0x80;
+
+    const CREATED: u32 = 0x100;
+    const REMOVED: u32 = 0x200;
+    const RENAMED: u32 = 0x800;
+    const MODIFIED: u32 = 0x1000;
+    const CLONED: u32 = 0x40_0000;
 
     #[repr(C)]
     struct Context {
@@ -97,7 +115,7 @@ mod macos {
     }
 
     enum Message {
-        Path(PathBuf),
+        Path(PathBuf, u32),
         Done,
         Unsure,
     }
@@ -126,7 +144,7 @@ mod macos {
                 Message::Unsure
             } else {
                 // SAFETY: each path is a valid C string for the length of this call.
-                Message::Path(PathBuf::from(OsStr::from_bytes(unsafe { CStr::from_ptr(*path) }.to_bytes())))
+                Message::Path(PathBuf::from(OsStr::from_bytes(unsafe { CStr::from_ptr(*path) }.to_bytes())), *flags)
             };
             let _ = sender.send(message);
         }
@@ -209,13 +227,20 @@ mod macos {
 
     fn collect(receiver: &Receiver<Message>) -> Changes {
         let deadline = Instant::now() + TIMEOUT;
-        let mut paths = Vec::new();
+        let mut paths = HashMap::<PathBuf, u32>::new();
         loop {
             match receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(Message::Path(path)) if paths.len() < MAX_PATHS => paths.push(path),
-                Ok(Message::Done) => return Changes::Paths(paths),
+                Ok(Message::Path(path, flags)) if paths.len() < MAX_PATHS => *paths.entry(path).or_default() |= flags,
+                Ok(Message::Done) => break,
                 _ => return Changes::Unknown,
             }
         }
+        let edits = paths.into_iter().map(|(path, flags)| Edit {
+            path,
+            renamed: flags & RENAMED != 0,
+            created: flags & (CREATED | CLONED) != 0,
+            metadata_only: flags & (CREATED | REMOVED | RENAMED | MODIFIED | CLONED) == 0,
+        });
+        Changes::Edits(edits.collect())
     }
 }

@@ -1,7 +1,7 @@
 //! Runs against the real restic. Set FERNBACK_RESTIC, or have restic on PATH.
 
-use fernback_agent::app::{App, BackupResult, Profile, snapshot_path};
-use fernback_agent::engine::{Engine, Kind, Password, Restic};
+use fernback_agent::app::{App, BackupKind, BackupReport, Profile, snapshot_path};
+use fernback_agent::engine::{BackupOutcome, Diff, Engine, Kind, Node, Partial, Password, Restic, Snapshot};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -32,13 +32,18 @@ impl Setup {
             password: Password::Value("test".into()),
         }
     }
-    fn app(&self) -> App<Restic> {
-        let profile = Profile {
+    fn profile(&self) -> Profile {
+        Profile {
             repo: self.root.join("repo"),
             sources: vec![self.source.clone()],
             excludes: vec!["node_modules".into()],
             password_file: None,
-        };
+        }
+    }
+    fn app(&self) -> App<Restic> {
+        self.app_with(self.profile())
+    }
+    fn app_with(&self, profile: Profile) -> App<Restic> {
         App::open(self.engine(), profile, &self.root.join("home")).unwrap()
     }
     fn write(&self, name: &str, text: impl AsRef<[u8]>) {
@@ -47,18 +52,22 @@ impl Setup {
         fs::write(path, text).unwrap();
     }
     fn path(&self, name: &str) -> String {
-        snapshot_path(&self.source.join(name)).unwrap()
+        snapshot_path(&self.source.join(name)).unwrap().trim_end_matches('/').to_owned()
     }
 }
 
 fn full(app: &mut App<Restic>) -> String {
-    match app.backup(true).unwrap() {
-        BackupResult::Done(done) => {
-            assert!(done.errors.is_empty(), "{:?}", done.errors);
-            done.snapshot_id
-        }
-        other => panic!("{other:?}"),
-    }
+    let report = app.backup(true).unwrap();
+    assert_eq!(report.kind, BackupKind::Full);
+    assert!(report.unreadable.is_empty(), "{:?}", report.unreadable);
+    report.snapshot_id.unwrap()
+}
+
+#[cfg(target_os = "macos")]
+fn quick(app: &mut App<Restic>) -> BackupReport {
+    let report = app.backup(false).unwrap();
+    assert_ne!(report.kind, BackupKind::Full, "fell back to a full backup");
+    report
 }
 
 type Listing = BTreeMap<String, (Kind, u64)>;
@@ -90,7 +99,7 @@ fn from_catalog(app: &App<Restic>, snapshot: &str) -> Listing {
 
 fn assert_catalog_matches(setup: &Setup, app: &App<Restic>) {
     let engine = setup.engine();
-    for s in engine.snapshots().unwrap() {
+    for s in engine.snapshots().unwrap().into_iter().filter(|s| s.partial.is_none()) {
         assert_eq!(from_catalog(app, &s.id), from_engine(&engine, &s.id), "snapshot {}", s.id);
     }
 }
@@ -119,7 +128,7 @@ fn restores_the_right_version() {
     assert_eq!(fs::read(odd).unwrap(), b"odd");
 
     let photos = s.path("photos");
-    assert!(app.restore(&photos, None, &out).unwrap_err().to_string().contains("was deleted"));
+    assert!(app.restore(&photos, None, &out).unwrap_err().to_string().contains("isn't in the latest backup"));
     let folder = app.restore(&photos, Some(&first), &out).unwrap();
     assert_eq!(fs::read(folder.join("a/1.jpg")).unwrap(), b"jpg");
 
@@ -242,21 +251,194 @@ fn survives_the_newest_snapshot_being_removed() {
 
 #[test]
 #[cfg(target_os = "macos")]
-fn skips_the_scan_only_when_nothing_changed() {
+fn backs_up_only_what_changed() {
+    let s = Setup::new();
+    s.write("keep", "1");
+    s.write("edit", "1");
+    s.write("remove", "1");
+    let mut app = s.app();
+    full(&mut app);
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    // These are skipped, so they must not cause a backup.
+    s.write("node_modules/x", "1");
+    assert_eq!(quick(&mut app).kind, BackupKind::Nothing);
+
+    s.write("edit", "22");
+    fs::remove_file(s.source.join("remove")).unwrap();
+    let report = quick(&mut app);
+    assert_eq!((report.kind, report.files), (BackupKind::Changes, 1));
+    assert_eq!(quick(&mut app).kind, BackupKind::Nothing);
+
+    let sizes = |app: &App<Restic>| {
+        let list = app.catalog().children(&s.path(""), None).unwrap();
+        list.into_iter().map(|e| (e.name, e.size)).collect::<Vec<_>>()
+    };
+    assert_eq!(sizes(&app), [("edit".into(), 2), ("keep".into(), 1)]);
+    let proof = app.prove(10).unwrap();
+    assert_eq!((proof.matched, proof.failed.len()), (2, 0), "{:?}", proof.failed);
+    // The next full backup must agree, without inventing new versions.
+    full(&mut app);
+    assert_eq!(app.catalog().history(&s.path("edit")).unwrap().len(), 2);
+    assert_eq!(app.catalog().history(&s.path("keep")).unwrap().len(), 1);
+    assert_catalog_matches(&s, &app);
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn losing_a_small_backup_forces_a_full_one() {
     let s = Setup::new();
     s.write("x", "1");
     let mut app = s.app();
-    // The first run creates the source, so let its events settle into history.
-    std::thread::sleep(std::time::Duration::from_secs(2));
     full(&mut app);
-    std::thread::sleep(std::time::Duration::from_secs(2));
-    assert!(matches!(app.backup(false).unwrap(), BackupResult::NothingChanged));
-    s.write("x", "2");
-    assert!(matches!(app.backup(false).unwrap(), BackupResult::Done(_)), "missed an edit made just now");
-    assert_eq!(app.catalog().history(&s.path("x")).unwrap().len(), 2);
-    fs::remove_file(s.source.join("x")).unwrap();
-    assert!(matches!(app.backup(false).unwrap(), BackupResult::Done(_)), "missed a deletion");
+    s.write("x", "22");
+    let lost = quick(&mut app).snapshot_id.unwrap();
+    s.write("y", "1");
+    let orphan = quick(&mut app).snapshot_id.unwrap();
+    forget(&s, &[&lost]);
+    // The orphan can't show whole folders any more, and the edit to x is gone from the backup.
+    let report = app.backup(false).unwrap();
+    assert_eq!(report.kind, BackupKind::Full);
+    assert!(app.catalog().snapshots().unwrap().iter().all(|p| p.id != orphan));
+    assert_eq!(app.catalog().get(&s.path("x"), None).unwrap().unwrap().size, 2);
 }
+
+#[cfg(target_os = "macos")]
+type DiskState = BTreeMap<PathBuf, Option<Vec<u8>>>;
+
+/// Everything on disk: contents of files, targets of links, and `None` for folders.
+#[cfg(target_os = "macos")]
+fn on_disk(root: &Path) -> DiskState {
+    use std::os::unix::ffi::OsStrExt;
+    let mut all = BTreeMap::new();
+    let mut folders = vec![root.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for item in fs::read_dir(folder).unwrap() {
+            let path = item.unwrap().path();
+            let kind = fs::symlink_metadata(&path).unwrap();
+            let contents = if kind.is_dir() {
+                folders.push(path.clone());
+                None
+            } else if kind.is_symlink() {
+                Some(fs::read_link(&path).unwrap().as_os_str().as_bytes().to_owned())
+            } else {
+                Some(fs::read(&path).unwrap())
+            };
+            all.insert(path.strip_prefix(root).unwrap().to_owned(), contents);
+        }
+    }
+    all
+}
+
+#[cfg(target_os = "macos")]
+fn assert_view(s: &Setup, app: &App<Restic>, snapshot: &str, disk: &DiskState, seed: u64) {
+    let root = s.path("");
+    let view: BTreeMap<_, _> = from_catalog(app, snapshot)
+        .into_iter()
+        .filter_map(|(path, (kind, size))| {
+            let rest = path.strip_prefix(&root)?.strip_prefix('/')?.to_owned();
+            Some((PathBuf::from(rest), if kind == Kind::File { Some(size) } else { None }))
+        })
+        .collect();
+    let is_link = |p: &PathBuf| {
+        app.catalog().get(&s.path(p.to_str().unwrap()), Some(snapshot)).unwrap().unwrap().kind == Kind::Symlink
+    };
+    let real: BTreeMap<_, _> = disk
+        .iter()
+        .map(|(p, c)| (p.clone(), c.as_ref().filter(|_| view.contains_key(p) && !is_link(p)).map(|c| c.len() as u64)))
+        .collect();
+    assert_eq!(view, real, "seed {seed}, snapshot {snapshot}");
+}
+
+/// Random changes, seen only through the system's own events, checked against the disk.
+#[cfg(target_os = "macos")]
+fn random_changes(seed: u64) {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    const NAMES: [&str; 4] = ["a", "b", "c d", "é"];
+    let s = Setup::new();
+    let mut random = Random(seed);
+    let mut app = s.app();
+    s.write("a/b/c d", "start");
+    let mut saved = vec![(full(&mut app), on_disk(&s.source))];
+    for round in 0..5 {
+        for _ in 0..12 {
+            let mut pick = || {
+                let depth = 1 + random.below(3);
+                (0..depth).fold(s.source.clone(), |p, _| p.join(NAMES[random.below(4)]))
+            };
+            let (path, other) = (pick(), pick());
+            let meta = fs::symlink_metadata(&path);
+            let is_dir = meta.as_ref().is_ok_and(|m| m.is_dir());
+            let is_file = meta.as_ref().is_ok_and(|m| m.is_file());
+            // Many of these fail, such as moving a folder into itself, which is fine.
+            let _ = match random.below(14) {
+                0..=4 => {
+                    if is_dir {
+                        let _ = fs::remove_dir_all(&path);
+                    }
+                    let _ = fs::create_dir_all(path.parent().unwrap());
+                    fs::write(&path, format!("{}", random.below(100_000)))
+                }
+                5 if is_dir => fs::remove_dir_all(&path),
+                5 => fs::remove_file(&path),
+                6 => fs::create_dir_all(&path),
+                7 | 8 => fs::rename(&path, &other),
+                9 => symlink(NAMES[random.below(4)], &path),
+                10 => {
+                    let name = path.file_name().unwrap().to_str().unwrap().to_uppercase();
+                    fs::rename(&path, path.with_file_name(name))
+                }
+                11 if is_file => fs::set_permissions(&path, fs::Permissions::from_mode(0o600)),
+                12 if is_file => {
+                    // Same size and same date, but different contents.
+                    let old = fs::read(&path).unwrap();
+                    fs::write(&path, old.iter().map(|b| b ^ 1).collect::<Vec<_>>()).unwrap();
+                    fs::File::options().write(true).open(&path).unwrap().set_modified(meta.unwrap().modified().unwrap())
+                }
+                _ => Command::new("cp").arg("-Rc").args([&path, &other]).output().map(|_| ()),
+            };
+        }
+        let disk = on_disk(&s.source);
+        if round == 2 {
+            saved.push((full(&mut app), disk));
+        } else if let Some(id) = quick(&mut app).snapshot_id {
+            saved.push((id, disk));
+        } else {
+            assert_eq!(saved.last().unwrap().1, disk, "seed {seed}: missed a change");
+        }
+        let (id, disk) = saved.last().unwrap();
+        assert_view(&s, &app, id, disk, seed);
+    }
+    let check = |app: &App<Restic>, saved: &[(String, DiskState)]| {
+        for (id, disk) in saved {
+            assert_view(&s, app, id, disk, seed);
+        }
+    };
+    check(&app, &saved);
+    for pick in [saved.len() / 3, saved.len() - 1] {
+        let (id, disk) = &saved[pick];
+        let restored = app.restore(&s.path(""), Some(id), &s.root.join("out")).unwrap();
+        assert_eq!(&on_disk(&restored), disk, "seed {seed}: restored folder differs");
+    }
+    let proof = app.prove(20).unwrap();
+    assert!(proof.failed.is_empty(), "seed {seed}: {:?}", proof.failed);
+
+    // Drop the oldest full backup and the small ones that depend on it.
+    let keep = saved.iter().position(|(id, _)| app.catalog().since_full().unwrap().unwrap().0 == *id).unwrap();
+    forget(&s, &saved[..keep].iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>());
+    app.sync().unwrap();
+    let left = app.catalog().snapshots().unwrap();
+    assert_eq!(left[0].id, saved[keep].0, "seed {seed}: kept a small backup without its base");
+    check(&app, &saved[keep..]);
+    app.rebuild().unwrap();
+    check(&app, &saved[keep..]);
+}
+
+#[cfg(target_os = "macos")]
+macro_rules! random_changes {
+    ($($name:ident = $seed:literal)*) => { $(#[test] fn $name() { random_changes($seed) })* };
+}
+#[cfg(target_os = "macos")]
+random_changes! { random_changes_1 = 1 random_changes_2 = 2 random_changes_3 = 3 random_changes_4 = 4 random_changes_5 = 5 random_changes_6 = 6 random_changes_7 = 7 random_changes_8 = 8 random_changes_9 = 9 random_changes_10 = 10 }
 
 #[test]
 #[cfg(unix)]
@@ -266,13 +448,15 @@ fn reports_unreadable_files_and_tries_them_again() {
     s.write("ok", "1");
     s.write("secret", "2");
     let secret = s.source.join("secret");
-    fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).unwrap();
+    let allow = |mode| fs::set_permissions(&secret, fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o000);
     let mut app = s.app();
-    let BackupResult::Done(done) = app.backup(false).unwrap() else { panic!() };
-    assert!(done.errors.iter().any(|e| e.contains("secret")), "{:?}", done.errors);
-    fs::set_permissions(&secret, fs::Permissions::from_mode(0o600)).unwrap();
-    let BackupResult::Done(done) = app.backup(false).unwrap() else { panic!("did not try again") };
-    assert!(done.errors.is_empty());
+    let is_reported = |r: &BackupReport| r.unreadable.iter().any(|e| e.contains("secret"));
+    assert!(is_reported(&app.backup(false).unwrap()));
+    // It must keep being reported, even when nothing else happens.
+    assert!(is_reported(&app.backup(false).unwrap()));
+    allow(0o600);
+    assert!(app.backup(false).unwrap().unreadable.is_empty());
     assert!(app.catalog().get(&s.path("secret"), None).unwrap().is_some());
 }
 
@@ -325,4 +509,262 @@ fn a_second_copy_cannot_run_at_the_same_time() {
     let _app = s.app();
     let profile = Profile { repo: s.root.join("repo"), sources: vec![], excludes: vec![], password_file: None };
     assert!(App::open(s.engine(), profile, &s.root.join("home")).is_err());
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn notices_a_folder_renamed_only_by_case_then_replaced() {
+    let s = Setup::new();
+    s.write("photos/one", "1");
+    let mut app = s.app();
+    full(&mut app);
+    fs::rename(s.source.join("photos"), s.source.join("Photos")).unwrap();
+    quick(&mut app);
+    assert!(app.catalog().get(&s.path("photos"), None).unwrap().is_none());
+    assert!(app.catalog().get(&s.path("Photos/one"), None).unwrap().is_some());
+    // Removed by its old spelling, which is how the system then reports it.
+    fs::remove_dir_all(s.source.join("photos")).unwrap();
+    s.write("photos", "now a file");
+    quick(&mut app);
+    let names: Vec<_> = app.catalog().children(&s.path(""), None).unwrap().into_iter().map(|e| e.name).collect();
+    assert_eq!(names, ["photos"]);
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn full_backup_notices_edits_that_kept_size_and_date() {
+    let s = Setup::new();
+    s.write("x", "one");
+    let mut app = s.app();
+    full(&mut app);
+    s.write("x", "two");
+    quick(&mut app);
+    let file = s.source.join("x");
+    let date = fs::metadata(&file).unwrap().modified().unwrap();
+    s.write("x", "six");
+    fs::File::options().write(true).open(&file).unwrap().set_modified(date).unwrap();
+    full(&mut app);
+    let restored = app.restore(&s.path("x"), None, &s.root.join("out")).unwrap();
+    assert_eq!(fs::read(restored).unwrap(), b"six");
+}
+
+/// More of the same, for a longer check: `FERNBACK_SEEDS=100..140 cargo test -- --ignored`
+#[test]
+#[ignore = "slow"]
+#[cfg(target_os = "macos")]
+fn random_changes_with_many_seeds() {
+    let range = std::env::var("FERNBACK_SEEDS").unwrap_or_else(|_| "100..110".into());
+    let (from, to) = range.split_once("..").unwrap();
+    let next = std::sync::atomic::AtomicU64::new(from.parse().unwrap());
+    let to: u64 = to.parse().unwrap();
+    std::thread::scope(|scope| {
+        for _ in 0..16 {
+            scope.spawn(|| {
+                loop {
+                    let seed = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if seed >= to {
+                        break;
+                    }
+                    random_changes(seed);
+                }
+            });
+        }
+    });
+}
+
+/// Runs something right after each backup, before Fernback sees the result.
+struct Meddler<F: Fn()>(Restic, F);
+impl<F: Fn()> Engine for Meddler<F> {
+    fn backup(&self, t: &[PathBuf], e: &[String], p: Option<&Partial>) -> anyhow::Result<BackupOutcome> {
+        let outcome = self.0.backup(t, e, p);
+        (self.1)();
+        outcome
+    }
+    fn init(&self) -> anyhow::Result<()> {
+        self.0.init()
+    }
+    fn snapshots(&self) -> anyhow::Result<Vec<Snapshot>> {
+        self.0.snapshots()
+    }
+    fn list(&self, s: &str, u: Option<&str>, f: &mut dyn FnMut(Node) -> anyhow::Result<()>) -> anyhow::Result<()> {
+        self.0.list(s, u, f)
+    }
+    fn list_dirs(&self, s: &str, d: &[String], f: &mut dyn FnMut(Node) -> anyhow::Result<()>) -> anyhow::Result<()> {
+        self.0.list_dirs(s, d, f)
+    }
+    fn diff(&self, a: &str, b: &str) -> anyhow::Result<Vec<Diff>> {
+        self.0.diff(a, b)
+    }
+    fn discard(&self, s: &str) -> anyhow::Result<()> {
+        self.0.discard(s)
+    }
+    fn read(&self, s: &str, p: &str) -> anyhow::Result<Vec<u8>> {
+        self.0.read(s, p)
+    }
+    fn restore(&self, s: &str, d: &str, n: &[String], t: &Path) -> anyhow::Result<()> {
+        self.0.restore(s, d, n, t)
+    }
+}
+
+#[test]
+fn a_source_lost_during_a_backup_is_not_a_deletion() {
+    let s = Setup::new();
+    s.write("x", "1");
+    full(&mut s.app());
+    let pull = || fs::rename(&s.source, s.root.join("unplugged")).unwrap();
+    let mut app = App::open(Meddler(s.engine(), pull), s.profile(), &s.root.join("home")).unwrap();
+    let error = app.backup(true).unwrap_err().to_string();
+    assert!(error.contains("disconnected"), "{error}");
+    assert_eq!(s.engine().snapshots().unwrap().len(), 1, "kept a bad snapshot");
+    assert!(app.catalog().get(&s.path("x"), None).unwrap().is_some());
+}
+
+#[test]
+#[cfg(unix)]
+fn an_unreadable_source_is_an_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Setup::new();
+    s.write("x", "1");
+    let mut app = s.app();
+    full(&mut app);
+    fs::set_permissions(&s.source, fs::Permissions::from_mode(0o000)).unwrap();
+    let result = app.backup(true);
+    fs::set_permissions(&s.source, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(result.is_err());
+    assert!(app.catalog().get(&s.path("x"), None).unwrap().is_some());
+}
+
+#[test]
+fn a_source_inside_a_skipped_folder_is_an_error() {
+    let s = Setup::new();
+    s.write("node_modules/x", "1");
+    let mut app = s.app_with(Profile { sources: vec![s.source.join("node_modules")], ..s.profile() });
+    assert!(app.backup(true).unwrap_err().to_string().contains("skips"));
+}
+
+/// Each of these once made small backups see nothing at all.
+#[test]
+#[cfg(target_os = "macos")]
+fn changes_to_the_sources_themselves_force_a_full_backup() {
+    let s = Setup::new();
+    s.write("p/src/x", "1");
+    s.write("q/src/x", "22");
+    s.write("p/src/node_modules/y", "1");
+    let folder = |name: &str| s.source.join(name);
+    let profile = Profile { sources: vec![folder("p/src")], ..s.profile() };
+    let size = |app: &App<Restic>| app.catalog().get(&s.path("p/src/x"), None).unwrap().map(|e| e.size);
+    let mut app = s.app_with(profile.clone());
+    full(&mut app);
+
+    // The folder above is swapped for another.
+    fs::rename(folder("p"), folder("old")).unwrap();
+    fs::rename(folder("q"), folder("p")).unwrap();
+    assert_eq!(app.backup(false).unwrap().kind, BackupKind::Full);
+    assert_eq!(size(&app), Some(2));
+
+    // The folder above is renamed by case only.
+    fs::rename(folder("p"), folder("P")).unwrap();
+    s.write("P/src/x", "333");
+    app.backup(false).unwrap();
+    assert_eq!(size(&app), Some(3));
+    fs::rename(folder("P"), folder("p")).unwrap();
+    app.backup(false).unwrap();
+    drop(app);
+
+    // The settings change.
+    let mut app = s.app_with(Profile { excludes: vec![], ..profile.clone() });
+    s.write("p/src/node_modules/y", "1");
+    assert_eq!(app.backup(false).unwrap().kind, BackupKind::Full);
+    assert!(app.catalog().get(&s.path("p/src/node_modules/y"), None).unwrap().is_some());
+    drop(app);
+    let mut app = s.app_with(Profile { sources: vec![folder("old")], ..profile });
+    assert_eq!(app.backup(false).unwrap().kind, BackupKind::Full);
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn notices_edits_to_files_that_stay_open() {
+    use std::io::Write;
+    let s = Setup::new();
+    s.write("log", "1");
+    let mut app = s.app();
+    full(&mut app);
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let mut open = fs::File::options().append(true).open(s.source.join("log")).unwrap();
+    open.write_all(b" and more").unwrap();
+    open.sync_all().unwrap();
+    assert_eq!(quick(&mut app).kind, BackupKind::Changes);
+    assert_eq!(app.catalog().get(&s.path("log"), None).unwrap().unwrap().size, 10);
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn restores_folders_without_write_permission() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Setup::new();
+    let mode = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    s.write("top/locked/keep", "1");
+    s.write("top/locked/remove", "1");
+    let (top, locked) = (s.source.join("top"), s.source.join("top/locked"));
+    mode(&locked, 0o555);
+    mode(&top, 0o555);
+    let mut app = s.app();
+    full(&mut app);
+    mode(&locked, 0o755);
+    fs::remove_file(locked.join("remove")).unwrap();
+    s.write("top/locked/new", "1");
+    mode(&locked, 0o555);
+    quick(&mut app);
+    let out = s.root.join("out");
+    let restored = app.restore(&s.path("top"), None, &out).unwrap();
+    assert_eq!(on_disk(&restored), on_disk(&top));
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 1, "left something behind");
+    for (path, wanted) in [(restored.join("locked"), 0o555), (restored.clone(), 0o555)] {
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, wanted);
+        mode(&path, 0o755);
+    }
+    mode(&top, 0o755);
+    mode(&locked, 0o755);
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn file_and_folder_restores_agree_after_lost_state() {
+    let s = Setup::new();
+    s.write("d/x", "one");
+    let mut app = s.app();
+    full(&mut app);
+    s.write("d/x", "two");
+    let second = quick(&mut app).snapshot_id.unwrap();
+    // As after a crash: nobody knows what changed since, and the edit hides itself.
+    fs::remove_file(s.root.join("home/state.json")).unwrap();
+    let file = s.source.join("d/x");
+    let date = fs::metadata(&file).unwrap().modified().unwrap();
+    s.write("d/x", "six");
+    fs::File::options().write(true).open(&file).unwrap().set_modified(date).unwrap();
+    full(&mut app);
+    let read = |path: &str, at| {
+        let out = app.restore(&s.path(path), at, &s.root.join("out")).unwrap();
+        fs::read(if out.is_dir() { out.join("x") } else { out }).unwrap()
+    };
+    assert_eq!((read("d/x", None), read("d", None)), (b"six".to_vec(), b"six".to_vec()));
+    assert_eq!((read("d/x", Some(&second)), read("d", Some(&second))), (b"two".to_vec(), b"two".to_vec()));
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn a_damaged_small_backup_does_not_block_others() {
+    let s = Setup::new();
+    s.write("x", "1");
+    let mut app = s.app();
+    let first = full(&mut app);
+    let fake = Partial { base: first, changes: "missing.json".into() };
+    s.engine().backup(&[s.source.join("x")], &[], Some(&fake)).unwrap();
+    s.write("x", "22");
+    assert_eq!(app.backup(false).unwrap().kind, BackupKind::Changes);
+    assert_eq!(app.take_warnings().len(), 1);
+    assert_eq!(app.catalog().get(&s.path("x"), None).unwrap().unwrap().size, 2);
+    app.rebuild().unwrap();
+    assert_eq!(app.take_warnings().len(), 1);
+    assert_eq!(app.catalog().get(&s.path("x"), None).unwrap().unwrap().size, 2);
 }
