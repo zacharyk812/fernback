@@ -1,0 +1,39 @@
+import Foundation
+
+/// Everything the app can ask the agent. See docs/api.md.
+public protocol AgentClient: Sendable {
+    /// The status now, then again each time it changes. Fails when the agent goes away.
+    func statusUpdates() -> AsyncThrowingStream<AgentStatus, any Error>
+    /// `useExisting` carries on with a backup that's already in `repo`.
+    func setUp(repo: String, sources: [String], password: String, useExisting: Bool) async throws -> AgentStatus
+    func changeSettings(sources: [String], excludes: [String]) async throws -> AgentStatus
+    func backUpNow() async throws
+    func testRestore() async throws
+    func snapshots() async throws -> [Snapshot]
+    func list(_ path: String, snapshot: String?) async throws -> [Entry]
+    func history(of path: String) async throws -> [Entry]
+    func search(_ text: String, limit: Int) async throws -> [Entry]
+    /// Returns where it was restored to. Never overwrites.
+    func restore(_ path: String, snapshot: String?, into folder: URL) async throws -> URL
+}
+
+public enum AgentError: LocalizedError, Equatable {
+    case notRunning
+    case notResponding
+    case badReply
+    case refused(code: Int, message: String)
+
+    /// The folder chosen in setup already has a backup.
+    public var isExistingBackup: Bool {
+        if case .refused(code: -32003, _) = self { true } else { false }
+    }
+
+    public var errorDescription: String? {
+        switch self {
+        case .notRunning: "The background agent isn’t running."
+        case .notResponding: "The background agent isn’t responding."
+        case .badReply: "The background agent sent a reply that Fernback doesn’t understand."
+        case .refused(_, let message): message
+        }
+    }
+}

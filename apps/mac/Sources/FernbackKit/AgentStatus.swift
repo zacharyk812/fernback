@@ -1,0 +1,85 @@
+import Foundation
+
+/// How the agent is doing. See docs/api.md.
+public struct AgentStatus: Decodable, Sendable, Equatable {
+    public enum Phase: String, Sendable {
+        case idle
+        case backingUp = "backing_up"
+        case proving
+        case cleaningUp = "cleaning_up"
+        case waitingForDrive = "waiting_for_drive"
+        case waitingForPower = "waiting_for_power"
+        case waitingToRetry = "waiting_to_retry"
+        case unknown
+
+        public var isWorking: Bool { [.backingUp, .proving, .cleaningUp].contains(self) }
+    }
+
+    public struct ProofFailure: Decodable, Sendable, Equatable {
+        public var path: String
+        public var error: String
+
+        public init(path: String, error: String) {
+            self.path = path
+            self.error = error
+        }
+    }
+
+    public var apiVersion = 1
+    public var isSetUp = false
+    public var phase = Phase.idle
+    public var repo: String?
+    public var isConnected = false
+    public var driveFree: Int64?
+    public var driveTotal: Int64?
+    public var sources: [String] = []
+    public var excludes: [String] = []
+    public var lastBackup: Date?
+    public var nextBackup: Date?
+    public var lastAttempt: Date?
+    public var failures = 0
+    public var error: String?
+    public var lastProof: Date?
+    public var provenFiles = 0
+    public var proofFailures: [ProofFailure] = []
+    public var unreadable: [String] = []
+    public var warnings: [String] = []
+    public var lastCleanup: Date?
+    public var problems: [String] = []
+
+    public init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case apiVersion, isSetUp, phase, repo, isConnected, driveFree, driveTotal, sources, excludes
+        case lastBackup, nextBackup, lastAttempt, failures, error, lastProof, provenFiles
+        case proofFailures, unreadable, warnings, lastCleanup, problems
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        apiVersion = try values.decode(Int.self, forKey: .apiVersion)
+        isSetUp = try values.decode(Bool.self, forKey: .isSetUp)
+        phase = Phase(rawValue: try values.decode(String.self, forKey: .phase)) ?? .unknown
+        // Before setup, the other fields mean nothing and may be missing.
+        guard isSetUp else { return }
+        repo = try values.decodeIfPresent(String.self, forKey: .repo)
+        isConnected = try values.decode(Bool.self, forKey: .isConnected)
+        driveFree = try values.decodeIfPresent(Int64.self, forKey: .driveFree)
+        driveTotal = try values.decodeIfPresent(Int64.self, forKey: .driveTotal)
+        sources = try values.decode([String].self, forKey: .sources)
+        excludes = try values.decode([String].self, forKey: .excludes)
+        lastBackup = try values.decodeIfPresent(Date.self, forKey: .lastBackup)
+        nextBackup = try values.decodeIfPresent(Date.self, forKey: .nextBackup)
+        lastAttempt = try values.decodeIfPresent(Date.self, forKey: .lastAttempt)
+        failures = try values.decodeIfPresent(Int.self, forKey: .failures) ?? 0
+        error = try values.decodeIfPresent(String.self, forKey: .error)
+        lastProof = try values.decodeIfPresent(Date.self, forKey: .lastProof)
+        provenFiles = try values.decodeIfPresent(Int.self, forKey: .provenFiles) ?? 0
+        proofFailures = try values.decodeIfPresent([ProofFailure].self, forKey: .proofFailures) ?? []
+        unreadable = try values.decodeIfPresent([String].self, forKey: .unreadable) ?? []
+        warnings = try values.decodeIfPresent([String].self, forKey: .warnings) ?? []
+        lastCleanup = try values.decodeIfPresent(Date.self, forKey: .lastCleanup)
+        // Required: without it, "protected" could be wrong.
+        problems = try values.decode([String].self, forKey: .problems)
+    }
+}
