@@ -28,6 +28,6 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: echo "FERNBACK_RESTIC=$(../scripts/fetch-restic.sh)" >> "$GITHUB_ENV"
         shell: bash
-      - run: cargo test --locked
+      - run: cargo test --locked --no-fail-fast
       - run: tests/start_at_login.sh
         if: runner.os == 'macOS'

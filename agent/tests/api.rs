@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 #[cfg(unix)]
@@ -35,7 +35,11 @@ impl Agent {
     fn spawn(temp: &tempfile::TempDir) -> Child {
         let mut command = Command::new(env!("CARGO_BIN_EXE_fernback"));
         command.args(["agent", "run"]).env("FERNBACK_HOME", temp.path().join("home")).env_remove("FERNBACK_PASSWORD");
-        command.env("FERNBACK_PIPE", Self::pipe(temp)).stderr(Stdio::null()).spawn().unwrap()
+        command
+            .env("FERNBACK_PIPE", Self::pipe(temp))
+            .stderr(fs::File::create(temp.path().join("agent.log")).unwrap())
+            .spawn()
+            .unwrap()
     }
     fn pipe(temp: &tempfile::TempDir) -> String {
         format!("fernback-test-{}", temp.path().file_name().unwrap().to_str().unwrap())
@@ -63,10 +67,14 @@ impl Agent {
     fn connect(&self) -> App {
         let started = Instant::now();
         loop {
-            if let Ok(stream) = self.open() {
-                return App(BufReader::new(stream));
+            let error = match self.open() {
+                Ok(stream) => return App(BufReader::new(stream)),
+                Err(error) => error,
+            };
+            if started.elapsed() > Duration::from_secs(20) {
+                let log = fs::read_to_string(self.temp.path().join("agent.log")).unwrap();
+                panic!("the agent didn't start: {error}\n{log}");
             }
-            assert!(started.elapsed() < Duration::from_secs(20), "the agent didn't start");
             std::thread::sleep(Duration::from_millis(20));
         }
     }
