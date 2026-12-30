@@ -21,11 +21,17 @@
 5. Public beta, then v1 (external drives only)
 6. After v1: NAS and cloud, Linux app, then Intune packages and a business console
 
-## Prototype must answer
+## Prototype results
 
-- Is timeline search fast with 500,000 files and hundreds of snapshots?
-- Can file-change events avoid a full scan every hour?
-- Can a snapshot mounted at a fixed path keep repeat backups fast?
+Measured on an M1 Pro with internal storage and generated files.
+
+| Question | Answer |
+|---|---|
+| Is the timeline fast with 500,000 files and 300 snapshots? | Yes. Searches took under 90 ms, folders and file history under 1 ms, using 171 MB |
+| Can file-change events avoid a full scan? | Yes, when nothing changed: about 1.3 s instead of 15 s for 200,000 files. Any relevant change still needs a full scan |
+| Can a snapshot mounted at a fixed path keep repeat backups fast? | Not tested yet |
+
+Still to measure: how often a real home folder has an hour with no relevant changes.
 
 ## Design decisions
 
@@ -34,6 +40,9 @@
 - **Save extra Mac metadata inside the backup.** ACLs, hidden flags, and creation dates did not survive a restic restore in testing.
 - **Store each file version once in the catalog,** with the date range it existed.
 - **Read settings in this order:** IT policy, user settings, defaults.
+
+- **Treat a cut-off change list as an error.** `restic diff --quiet` prints no changes and still reports success.
+- **Expand folders that replace files ourselves.** `restic diff` reports the swap, but not the files inside.
 
 ## Rules
 
