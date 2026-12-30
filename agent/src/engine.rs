@@ -265,6 +265,12 @@ fn message_type(line: &str) -> Option<String> {
 impl Restic {
     fn command(&self) -> Command {
         let mut cmd = Command::new(&self.binary);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
         // The user's own restic settings must not redirect Fernback to another repo.
         for (key, _) in std::env::vars_os() {
             if key.to_string_lossy().starts_with("RESTIC_") {

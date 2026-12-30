@@ -139,8 +139,9 @@ fn describe(entry: &Entry) -> String {
 fn lookup(path: &Path) -> Result<String> {
     let path = std::path::absolute(path)?;
     // Resolve links in the part that still exists, as init did for the sources.
-    let real =
-        path.ancestors().find_map(|a| Some((a.parent()?.canonicalize().ok()?, path.strip_prefix(a.parent()?).ok()?)));
+    let real = path
+        .ancestors()
+        .find_map(|a| Some((dunce::canonicalize(a.parent()?).ok()?, path.strip_prefix(a.parent()?).ok()?)));
     snapshot_path(&real.map(|(parent, rest)| parent.join(rest)).unwrap_or(path.clone()))
 }
 
@@ -281,14 +282,14 @@ fn look(command: Command, view: &View<Restic>) -> Result<ExitCode> {
 /// The full path to restic. The agent runs without this terminal's PATH and folder.
 fn find_restic(given: Option<PathBuf>) -> Result<PathBuf> {
     if let Some(path) = given {
-        return path.canonicalize().with_context(|| format!("can't find {}", path.display()));
+        return dunce::canonicalize(&path).with_context(|| format!("can't find {}", path.display()));
     }
     let name = if cfg!(windows) { "restic.exe" } else { "restic" };
     let beside = std::env::current_exe()?.with_file_name(name);
     let folders = std::env::var_os("PATH").unwrap_or_default();
     let on_path = std::env::split_paths(&folders).map(|dir| dir.join(name));
     let found = std::iter::once(beside).chain(on_path).find(|path| path.is_file());
-    Ok(found.context("can't find restic. Use --restic")?.canonicalize()?)
+    Ok(dunce::canonicalize(found.context("can't find restic. Use --restic")?)?)
 }
 
 fn run() -> Result<ExitCode> {
@@ -296,7 +297,14 @@ fn run() -> Result<ExitCode> {
     let home = cli.home.map_or_else(default_home, Ok)?;
     if let Command::Init { repo, password_file, existing, sources } = cli.command {
         std::fs::create_dir_all(&home)?;
-        setup::set_up(&find_restic(cli.restic)?, &home.canonicalize()?, &repo, &sources, password_file, existing)?;
+        setup::set_up(
+            &find_restic(cli.restic)?,
+            &dunce::canonicalize(&home)?,
+            &repo,
+            &sources,
+            password_file,
+            existing,
+        )?;
         println!("Ready. Skipping: {}", DEFAULT_EXCLUDES.join(", "));
         println!("Keep your password safe. Without it, nobody can open this backup.");
         return Ok(ExitCode::SUCCESS);
@@ -304,13 +312,13 @@ fn run() -> Result<ExitCode> {
 
     if matches!(cli.command, Command::Agent { action: AgentAction::Run }) {
         std::fs::create_dir_all(&home)?;
-        return run_agent(&home.canonicalize()?, &find_restic(cli.restic)?);
+        return run_agent(&dunce::canonicalize(&home)?, &find_restic(cli.restic)?);
     }
     if matches!(cli.command, Command::Agent { action: AgentAction::Uninstall }) {
         return uninstall_agent();
     }
     let profile = app::load_profile(&home)?;
-    let home = home.canonicalize()?;
+    let home = dunce::canonicalize(&home)?;
     if matches!(cli.command, Command::Status) {
         return show_status(&home);
     }
