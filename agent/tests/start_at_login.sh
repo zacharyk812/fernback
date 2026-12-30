@@ -11,15 +11,17 @@ echo test > "$work/password"
 "$fernback" init --repo "$work/repo" --password-file "$work/password" "$work/files"
 "$fernback" agent install
 tries=0
-until "$fernback" status; do
+until "$fernback" status | grep -q "waiting for the next backup"; do
     tries=$((tries + 1))
-    if [ "$tries" -ge 30 ]; then
+    if [ "$tries" -ge 60 ]; then
+        "$fernback" status || true
         cat "$FERNBACK_HOME/agent.log"
         "$fernback" agent uninstall
         exit 1
     fi
     sleep 2
 done
+"$fernback" status
 "$fernback" snapshots | grep -q :
 "$fernback" agent uninstall
 if "$fernback" status; then
