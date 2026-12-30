@@ -1,20 +1,27 @@
 //! What Fernback does: back up, keep the timeline in step, restore, and prove restores work.
 
 use crate::catalog::{Catalog, Change, Entry};
-use crate::changes::{self, Changes, Marker};
-use crate::engine::{BackupOutcome, DiffKind, Engine, Kind, Node, Snapshot, escape_pattern};
+use crate::changes::{self, Changes, Edit, Marker};
+use crate::engine::{BackupOutcome, DiffKind, Engine, Kind, Node, Partial, Snapshot, escape_pattern};
+use crate::plan::{self, Plan, Scope, is_excluded, mtime_ns};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{BufReader, Read, Write};
+use std::io::{BufReader, ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// Scan everything at least this often, even if the system reports no changes.
+/// Scan everything at least this often, to catch anything the system didn't report.
 const FULL_SCAN_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+/// Clocks on two computers sharing a backup can differ a little.
+const FUTURE_LIMIT: Duration = Duration::from_secs(10 * 60);
 /// With changes in more folders than this, listing the whole snapshot is quicker.
 const MAX_DIR_LOOKUPS: usize = 1000;
+/// The system reports an edit only when the file is closed. So files changed this recently are
+/// checked directly, to catch those that stay open, such as databases and logs.
+const RECENT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+const MAX_RECENT: usize = 20_000;
 
 /// Skipped unless the user says otherwise. Each is a name, or names joined by `/`.
 pub const DEFAULT_EXCLUDES: &[&str] =
@@ -29,17 +36,53 @@ pub struct Profile {
     pub password_file: Option<PathBuf>,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct State {
-    marker: Option<Marker>,
-    last_scan_secs: u64,
+    /// The snapshot that was newest when `marker` was taken. Without it, the marker means nothing.
+    snapshot: String,
+    marker: Marker,
+    /// What was being backed up. If any of it differs, the marker means nothing.
+    scope: ScopeId,
+    last_full_secs: u64,
+    /// Files that couldn't be read, to try again.
+    unreadable: Vec<PathBuf>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ScopeId {
+    sources: Vec<PathBuf>,
+    excludes: Vec<String>,
+    /// Which folders these really are, in case one is swapped for another of the same name.
+    ids: Vec<(u64, u64)>,
+}
+
+/// Saved inside each small backup, so the timeline can be rebuilt from the backup alone.
+#[derive(Serialize, Deserialize)]
+struct ChangeList {
+    version: u32,
+    files: Vec<String>,
+    trees: Vec<String>,
+    removed: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackupKind {
+    /// Scanned everything.
+    Full,
+    /// Saved only what the system said had changed.
+    Changes,
+    /// Nothing had changed, so there is no new snapshot.
+    Nothing,
 }
 
 #[derive(Debug)]
-pub enum BackupResult {
-    Done(BackupOutcome),
-    /// The system reports no changes since the last backup, so no scan was needed.
-    NothingChanged,
+pub struct BackupReport {
+    pub kind: BackupKind,
+    pub snapshot_id: Option<String>,
+    pub files: u64,
+    pub bytes_added: u64,
+    /// Files that are NOT backed up because they can't be read.
+    pub unreadable: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -56,6 +99,7 @@ pub struct App<E: Engine> {
     profile: Profile,
     state_dir: PathBuf,
     catalog: Catalog,
+    warnings: Vec<String>,
     /// Held while the app is open, so backup and cleanup never overlap.
     _lock: File,
 }
@@ -103,14 +147,6 @@ fn parent(path: &str) -> &str {
     }
 }
 
-fn is_excluded(path: &Path, excludes: &[String]) -> bool {
-    let names: Vec<_> = path.components().filter_map(|c| c.as_os_str().to_str()).collect();
-    excludes.iter().any(|pattern| {
-        let wanted: Vec<_> = pattern.split('/').collect();
-        names.windows(wanted.len()).any(|part| part == wanted)
-    })
-}
-
 fn same_contents(a: &Path, b: &Path) -> Result<bool> {
     let (mut a, mut b) = (BufReader::new(File::open(a)?), BufReader::new(File::open(b)?));
     let (mut left, mut right) = ([0; 65536], [0; 65536]);
@@ -125,12 +161,37 @@ fn same_contents(a: &Path, b: &Path) -> Result<bool> {
     }
 }
 
-fn mtime_ns(meta: &fs::Metadata) -> Option<i64> {
-    let time = meta.modified().ok()?;
-    match time.duration_since(UNIX_EPOCH) {
-        Ok(after) => i64::try_from(after.as_nanos()).ok(),
-        Err(before) => i64::try_from(before.duration().as_nanos()).ok().map(|n| -n),
+/// Identifies a folder. A file is often replaced when saved, so only its disk counts.
+#[cfg(unix)]
+fn folder_id(meta: &fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (meta.dev(), if meta.is_dir() { meta.ino() } else { 0 })
+}
+
+#[cfg(not(unix))]
+fn folder_id(_: &fs::Metadata) -> (u64, u64) {
+    (0, 0)
+}
+
+fn is_full_due(state: &State) -> bool {
+    let last_full = UNIX_EPOCH + Duration::from_secs(state.last_full_secs);
+    // An error here means the clock went backwards.
+    SystemTime::now().duration_since(last_full).ok().is_none_or(|age| age >= FULL_SCAN_EVERY)
+}
+
+/// Leaves out small backups whose base is missing. Their files are safe, but they can't show whole folders.
+fn usable(stored: Vec<Snapshot>) -> Vec<Snapshot> {
+    let mut keep: Vec<Snapshot> = Vec::with_capacity(stored.len());
+    for snapshot in stored {
+        let fits = match &snapshot.partial {
+            None => true,
+            Some(partial) => keep.last().is_some_and(|previous| previous.id == partial.base),
+        };
+        if fits {
+            keep.push(snapshot);
+        }
     }
+    keep
 }
 
 impl<E: Engine> App<E> {
@@ -138,65 +199,181 @@ impl<E: Engine> App<E> {
         let lock = File::create(state_dir.join("lock"))?;
         lock.try_lock().ok().context("Fernback is already busy with this backup")?;
         let catalog = Catalog::open(&state_dir.join("catalog.db"))?;
-        Ok(Self { engine, profile, state_dir: state_dir.to_owned(), catalog, _lock: lock })
+        Ok(Self { engine, profile, state_dir: state_dir.to_owned(), catalog, warnings: vec![], _lock: lock })
     }
 
     pub fn catalog(&self) -> &Catalog {
         &self.catalog
     }
 
+    /// Problems that didn't stop the work, but that the user should know about.
+    pub fn take_warnings(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.warnings)
+    }
+
+    /// Checks that every source is there and readable. An unplugged drive, or a folder we lost
+    /// permission to, must not look like every file was deleted.
+    fn scope_id(&self) -> Result<ScopeId> {
+        let mut ids = Vec::new();
+        for source in &self.profile.sources {
+            if is_excluded(source, &self.profile.excludes) {
+                bail!("{} is inside a folder that Fernback skips", source.display());
+            }
+            let check = || {
+                let meta = fs::metadata(source)?;
+                if meta.is_dir() {
+                    fs::read_dir(source)?;
+                }
+                Ok::<_, std::io::Error>(folder_id(&meta))
+            };
+            ids.push(check().with_context(|| format!("can't read {}", source.display()))?);
+        }
+        Ok(ScopeId { sources: self.profile.sources.clone(), excludes: self.profile.excludes.clone(), ids })
+    }
+
     fn state_file(&self) -> PathBuf {
         self.state_dir.join("state.json")
     }
 
-    /// True only when the system is certain nothing we back up has changed.
-    fn unchanged(&self) -> bool {
-        let Some(state) = fs::read(self.state_file()).ok().and_then(|t| serde_json::from_slice::<State>(&t).ok())
-        else {
-            return false;
-        };
-        let last = UNIX_EPOCH + Duration::from_secs(state.last_scan_secs);
-        // An error here means the clock went backwards.
-        if SystemTime::now().duration_since(last).ok().is_none_or(|age| age >= FULL_SCAN_EVERY) {
-            return false;
-        }
-        let Some(marker) = state.marker else { return false };
-        match changes::since(&self.profile.sources, &marker) {
-            Changes::Unknown => false,
-            Changes::Paths(paths) => paths.iter().all(|path| {
-                path.starts_with(&self.profile.repo)
-                    || path.starts_with(&self.state_dir)
-                    || is_excluded(path, &self.profile.excludes)
-            }),
-        }
+    fn load_state(&self) -> Option<State> {
+        serde_json::from_slice(&fs::read(self.state_file()).ok()?).ok()
     }
 
-    /// Backs up, unless nothing changed. `full` always scans.
-    pub fn backup(&mut self, full: bool) -> Result<BackupResult> {
-        for source in &self.profile.sources {
-            // An unplugged drive must not look like every file was deleted.
-            fs::metadata(source).with_context(|| format!("can't read {}", source.display()))?;
-        }
-        if !full && self.unchanged() {
-            // Skipping is only safe if the backup is really still there.
-            let stored = self.engine.snapshots()?;
-            if !stored.is_empty() {
-                self.sync_with(stored)?;
-                return Ok(BackupResult::NothingChanged);
+    /// Backs up what changed, or everything if that's the only safe choice. `full` always scans.
+    pub fn backup(&mut self, full: bool) -> Result<BackupReport> {
+        let scope = self.scope_id()?;
+        // This also makes sure the backup is really still there.
+        self.sync()?;
+        // Take the marker first, so changes made during the backup are seen next time.
+        let marker = changes::marker(&self.profile.sources);
+        let state = self.load_state();
+        let full = full || state.as_ref().is_none_or(is_full_due);
+        // A full backup is compared by size and date with files that small backups touched. Saving the
+        // latest edits first covers any that kept both. Without small backups, contents are compared.
+        let save_first = full && self.catalog.since_full()?.is_some_and(|(_, touched)| !touched.is_empty());
+        if (!full || save_first)
+            && let (Some(marker), Some(state)) = (&marker, state)
+            && let Some(plan) = self.plan(&state, &scope)?
+        {
+            let report = self.backup_changes(state, plan, marker.clone())?;
+            if !full {
+                return Ok(report);
             }
         }
-        let marker = changes::marker(&self.profile.sources);
         let started = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
         let mut excludes = self.profile.excludes.clone();
         for own in [&self.profile.repo, &self.state_dir] {
             excludes.push(escape_pattern(own.to_str().context("path is not valid Unicode")?));
         }
-        let outcome = self.engine.backup(&self.profile.sources, &excludes)?;
-        // After a partial backup, forget the marker so the next run tries those files again.
-        let state = State { marker: marker.filter(|_| outcome.errors.is_empty()), last_scan_secs: started };
-        write_json(&self.state_file(), &state)?;
+        let outcome = self.engine.backup(&self.profile.sources, &excludes, None)?;
+        self.finish(BackupKind::Full, outcome, marker, scope, started, vec![])
+    }
+
+    /// What a small backup needs to hold, or `None` if only a full one is safe.
+    fn plan(&self, state: &State, scope: &ScopeId) -> Result<Option<Plan>> {
+        // Changes since the marker only make sense on top of the snapshot it belongs to.
+        let is_newest = self.catalog.snapshots()?.last().is_some_and(|s| s.id == state.snapshot);
+        // The list of changes is stored in the state folder, so that must not be skipped.
+        // A renamed source reports changes under its new name.
+        let is_renamed = self.profile.sources.iter().any(|s| s.canonicalize().ok().as_ref() != Some(s));
+        if !is_newest || state.scope != *scope || is_renamed || is_excluded(&self.state_dir, &self.profile.excludes) {
+            return Ok(None);
+        }
+        let Changes::Edits(mut edits) = changes::since(&self.profile.sources, &state.marker) else { return Ok(None) };
+        let recent = SystemTime::now().checked_sub(RECENT).and_then(|t| t.duration_since(UNIX_EPOCH).ok());
+        let recent_ns = recent.map_or(0, |t| t.as_nanos() as i64);
+        edits.extend(self.catalog.recent_files(recent_ns, MAX_RECENT)?.into_iter().map(|path| Edit {
+            path: path.into(),
+            renamed: false,
+            created: false,
+            metadata_only: true,
+        }));
+        let scope = Scope {
+            sources: &self.profile.sources,
+            excludes: &self.profile.excludes,
+            own: [&self.profile.repo, &self.state_dir],
+        };
+        plan::plan(&scope, edits, &state.unreadable, &self.catalog)
+    }
+
+    fn backup_changes(&mut self, state: State, plan: Plan, marker: Marker) -> Result<BackupReport> {
+        if plan.files.is_empty() && plan.trees.is_empty() && plan.removed.is_empty() {
+            // Keep the old marker, so an edit that was slow to be reported is still seen next time.
+            let unreadable = plan.unreadable.iter().map(|p| format!("{}: can't be read", p.display())).collect();
+            write_json(&self.state_file(), &State { unreadable: plan.unreadable, ..state })?;
+            return Ok(BackupReport {
+                kind: BackupKind::Nothing,
+                snapshot_id: None,
+                files: 0,
+                bytes_added: 0,
+                unreadable,
+            });
+        }
+        let names = |paths: &[PathBuf]| paths.iter().map(|p| snapshot_path(p)).collect::<Result<Vec<_>>>();
+        let list = ChangeList {
+            version: 1,
+            files: names(&plan.files)?,
+            trees: names(&plan.trees)?,
+            removed: names(&plan.removed)?,
+        };
+        let mut file =
+            tempfile::Builder::new().prefix("fernback-changes-").suffix(".json").tempfile_in(&self.state_dir)?;
+        serde_json::to_writer(&mut file, &list)?;
+        file.flush()?;
+        let name = file.path().file_name().and_then(|n| n.to_str()).context("bad file name")?.to_owned();
+        let partial = Partial { base: state.snapshot, changes: name };
+        let mut targets = plan.files;
+        targets.extend(plan.trees);
+        targets.push(file.path().to_owned());
+        let mut outcome = self.engine.backup(&targets, &self.profile.excludes, Some(&partial))?;
+        outcome.files = outcome.files.saturating_sub(1);
+        self.finish(BackupKind::Changes, outcome, Some(marker), state.scope, state.last_full_secs, plan.unreadable)
+    }
+
+    fn finish(
+        &mut self,
+        kind: BackupKind,
+        outcome: BackupOutcome,
+        marker: Option<Marker>,
+        scope: ScopeId,
+        last_full_secs: u64,
+        mut unreadable: Vec<PathBuf>,
+    ) -> Result<BackupReport> {
+        // If a source went away meanwhile, its files look deleted in this snapshot.
+        if self.scope_id().ok().as_ref() != Some(&scope) {
+            self.engine.discard(&outcome.snapshot_id)?;
+            bail!("a folder being backed up was disconnected or replaced, so this backup was thrown away");
+        }
+        let mut messages: Vec<_> = unreadable.iter().map(|p| format!("{}: can't be read", p.display())).collect();
+        let mut can_retry = true;
+        for error in outcome.errors {
+            match error.path {
+                // Temporary files often vanish mid-backup. Their removal is reported next time.
+                Some(path) if fs::symlink_metadata(&path).is_err_and(|e| e.kind() == ErrorKind::NotFound) => continue,
+                Some(path) => unreadable.push(path),
+                None => can_retry = false,
+            }
+            messages.push(error.message);
+        }
+        match marker {
+            Some(marker) if can_retry => {
+                let snapshot = outcome.snapshot_id.clone();
+                write_json(&self.state_file(), &State { snapshot, marker, scope, last_full_secs, unreadable })?;
+            }
+            // Without a marker, the next backup is a full one.
+            _ => match fs::remove_file(self.state_file()) {
+                Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            },
+        }
         self.sync()?;
-        Ok(BackupResult::Done(outcome))
+        Ok(BackupReport {
+            kind,
+            snapshot_id: Some(outcome.snapshot_id),
+            files: outcome.files,
+            bytes_added: outcome.bytes_added,
+            unreadable: messages,
+        })
     }
 
     /// Brings the timeline in step with the snapshots that really exist.
@@ -204,7 +381,9 @@ impl<E: Engine> App<E> {
         self.sync_with(self.engine.snapshots()?)
     }
 
-    fn sync_with(&mut self, stored: Vec<Snapshot>) -> Result<()> {
+    fn sync_with(&mut self, all: Vec<Snapshot>) -> Result<()> {
+        let skipped = self.catalog.skipped()?;
+        let stored = usable(all.iter().filter(|s| !skipped.contains(&s.id)).cloned().collect());
         let known = self.catalog.snapshots()?;
         let is_stored = |id: &str| stored.iter().any(|s| s.id == id);
         let is_known = |id: &str| known.iter().any(|s| s.id == id);
@@ -212,21 +391,32 @@ impl<E: Engine> App<E> {
             let out_of_order = stored.iter().any(|s| !is_known(&s.id) && s.time_ns < last.time_ns);
             if out_of_order || !is_stored(&last.id) {
                 self.catalog.clear()?;
-                return self.sync_with(stored);
+                return self.sync_with(all);
             }
         }
         let gone: Vec<_> = known.iter().filter(|s| !is_stored(&s.id)).map(|s| s.id.clone()).collect();
         self.catalog.remove_snapshots(&gone)?;
-        let mut previous = known.last().map(|s| s.id.clone());
         for snapshot in stored.iter().filter(|s| !is_known(&s.id)) {
             let engine = &self.engine;
-            self.catalog
-                .add_snapshot(snapshot, |put| match &previous {
-                    None => engine.list(&snapshot.id, None, &mut |node| put(Change::Put(node))),
-                    Some(previous) => changes_between(engine, previous, &snapshot.id, put),
-                })
-                .with_context(|| format!("could not add snapshot {} to the timeline", snapshot.id))?;
-            previous = Some(snapshot.id.clone());
+            let since_full = self.catalog.since_full()?;
+            let added = self.catalog.add_snapshot(snapshot, |put| match (&snapshot.partial, since_full) {
+                (Some(partial), _) => add_changes(engine, &snapshot.id, partial, put),
+                (None, None) => engine.list(&snapshot.id, None, &mut |node| put(Change::Put(node))),
+                (None, Some((full, touched))) => add_full(engine, &full, touched, &snapshot.id, put),
+            });
+            if let Err(error) = added {
+                // If storage is unreachable this fails too, and the snapshot itself may be fine.
+                self.engine.snapshots()?;
+                self.catalog.skip(&snapshot.id)?;
+                self.warnings.push(format!("Snapshot {} is damaged and was left out: {error:#}", snapshot.id));
+                // Start again without it, since later small backups may depend on it.
+                return self.sync_with(all);
+            }
+        }
+        if let Some(last) = stored.last()
+            && UNIX_EPOCH + Duration::from_nanos(last.time_ns.max(0) as u64) > SystemTime::now() + FUTURE_LIMIT
+        {
+            self.warnings.push("The newest snapshot is dated in the future. Check this computer's clock.".into());
         }
         Ok(())
     }
@@ -242,7 +432,7 @@ impl<E: Engine> App<E> {
         let entry = match self.catalog.get(path, snapshot)? {
             Some(entry) => entry,
             None if snapshot.is_none() && !self.catalog.history(path)?.is_empty() => {
-                bail!("{path} was deleted. Choose a snapshot from its history to restore it")
+                bail!("{path} isn't in the latest backup. Choose a snapshot from its history to restore it")
             }
             None => bail!("{path} is not in that backup"),
         };
@@ -252,33 +442,79 @@ impl<E: Engine> App<E> {
         fs::create_dir_all(target)?;
         // Restore beside the final location first, so a failure never leaves a half-written file there.
         let staging = tempfile::Builder::new().prefix(".fernback-restore-").tempdir_in(target)?;
-        self.engine.restore(&entry.last.id, parent(path), std::slice::from_ref(&entry.name), staging.path())?;
+        let mut locked = Locked::default();
+        if entry.kind == Kind::Dir {
+            self.restore_folder(&entry, snapshot, staging.path(), &mut locked)?;
+        } else {
+            self.engine.restore(&entry.source, parent(path), std::slice::from_ref(&entry.name), staging.path())?;
+        }
         let restored = staging.path().join(&entry.name);
         fs::symlink_metadata(&restored).with_context(|| format!("restic did not restore {path}"))?;
         let final_path = free_name(target, &entry.name);
         fs::rename(&restored, &final_path)?;
+        locked.relock(&final_path)?;
         Ok(final_path)
+    }
+
+    /// Restores a folder from the last full backup, then applies what small backups changed since.
+    fn restore_folder(&self, folder: &Entry, snapshot: Option<&str>, target: &Path, locked: &mut Locked) -> Result<()> {
+        let root = target.join(&folder.name);
+        let plan = self.catalog.folder_plan(&folder.path, snapshot)?;
+        let above = parent(&folder.path);
+        let inside = |entry: &Entry| entry.path[above.trim_end_matches('/').len() + 1..].to_owned();
+        if let Some(base) = &plan.base {
+            let restored = self.engine.restore(base, above, std::slice::from_ref(&folder.name), target);
+            locked.unlock(&root)?;
+            restored?;
+        }
+        for old in &plan.stale {
+            let path = target.join(inside(old));
+            if old.kind == Kind::Dir { fs::remove_dir(&path) } else { fs::remove_file(&path) }
+                .with_context(|| format!("could not take out {}, which was deleted", old.path))?;
+        }
+        let mut by_source = BTreeMap::<&str, Vec<String>>::new();
+        for entry in plan.newer.iter().filter(|e| e.kind != Kind::Dir) {
+            by_source.entry(&entry.source).or_default().push(inside(entry));
+        }
+        for (source, names) in &by_source {
+            let restored = self.engine.restore(source, above, names, target);
+            locked.unlock(&root)?;
+            restored?;
+        }
+        for entry in &plan.newer {
+            let path = target.join(inside(entry));
+            if entry.kind == Kind::Dir {
+                // Only empty folders are still missing. Naming them to the engine could bring back deleted files.
+                fs::create_dir_all(&path)?;
+            }
+            fs::symlink_metadata(&path).with_context(|| format!("restic did not restore {}", entry.path))?;
+        }
+        Ok(())
     }
 
     /// Restores random files from the latest backup and compares them with the originals.
     pub fn prove(&self, count: usize) -> Result<Proof> {
-        let entries = self.catalog.sample_files(count)?;
-        let mut proof = Proof::default();
-        let Some(snapshot) = entries.first().map(|e| e.last.id.clone()) else { return Ok(proof) };
-        let staging = tempfile::tempdir()?;
-        // One restore for all of them, since starting restic takes most of a second.
-        let names: Vec<_> = entries.iter().map(|e| e.path.trim_start_matches('/').to_owned()).collect();
-        let result = self.engine.restore(&snapshot, "/", &names, staging.path());
-        for (entry, name) in entries.iter().zip(&names) {
-            match self.compare(entry, &staging.path().join(name)) {
-                Ok(true) => proof.matched += 1,
-                Ok(false) => proof.restored += 1,
-                Err(error) => proof.failed.push(format!("{}: {error:#}", entry.path)),
-            }
+        let mut by_source = BTreeMap::<String, Vec<Entry>>::new();
+        for entry in self.catalog.sample_files(count)? {
+            by_source.entry(entry.source.clone()).or_default().push(entry);
         }
-        // Files can look right even though restic reported a problem.
-        if let Err(error) = result {
-            proof.failed.push(format!("{error:#}"));
+        let mut proof = Proof::default();
+        for (snapshot, entries) in by_source {
+            let staging = tempfile::tempdir()?;
+            // One restore for all of them, since starting restic takes most of a second.
+            let names: Vec<_> = entries.iter().map(|e| e.path.trim_start_matches('/').to_owned()).collect();
+            let result = self.engine.restore(&snapshot, "/", &names, staging.path());
+            for (entry, name) in entries.iter().zip(&names) {
+                match self.compare(entry, &staging.path().join(name)) {
+                    Ok(true) => proof.matched += 1,
+                    Ok(false) => proof.restored += 1,
+                    Err(error) => proof.failed.push(format!("{}: {error:#}", entry.path)),
+                }
+            }
+            // Files can look right even though restic reported a problem.
+            if let Err(error) = result {
+                proof.failed.push(format!("{error:#}"));
+            }
         }
         Ok(proof)
     }
@@ -299,6 +535,53 @@ impl<E: Engine> App<E> {
         }
         // It may have been edited while we were comparing.
         if fs::metadata(live).is_ok_and(is_original) { bail!("contents differ from the original") } else { Ok(false) }
+    }
+}
+
+/// Folders without write permission can't be moved or changed, so it's added while restoring.
+#[derive(Default)]
+struct Locked(BTreeMap<PathBuf, fs::Permissions>);
+
+impl Locked {
+    #[cfg(unix)]
+    fn unlock(&mut self, root: &Path) -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let mut folders = vec![root.to_owned()];
+        while let Some(folder) = folders.pop() {
+            let Ok(meta) = fs::symlink_metadata(&folder) else { continue };
+            if !meta.is_dir() {
+                continue;
+            }
+            let mode = meta.permissions().mode();
+            if mode & 0o700 != 0o700 {
+                fs::set_permissions(&folder, fs::Permissions::from_mode(mode | 0o700))?;
+                self.0.insert(folder.strip_prefix(root)?.to_owned(), meta.permissions());
+            }
+            for item in fs::read_dir(&folder)? {
+                let item = item?;
+                if item.file_type()?.is_dir() {
+                    folders.push(item.path());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(not(unix))]
+    fn unlock(&mut self, _: &Path) -> Result<()> {
+        Ok(())
+    }
+
+    /// Puts permissions back, deepest first.
+    fn relock(self, root: &Path) -> Result<()> {
+        for (path, permissions) in self.0.into_iter().rev() {
+            let path = if path.as_os_str().is_empty() { root.to_owned() } else { root.join(path) };
+            // It may have been a folder that was deleted later.
+            if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+                fs::set_permissions(path, permissions)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -324,57 +607,140 @@ fn free_name(dir: &Path, name: &str) -> PathBuf {
         .expect("some name is free")
 }
 
-/// Works out what changed between two neighbouring snapshots.
-fn changes_between(
-    engine: &impl Engine,
-    from: &str,
-    to: &str,
-    put: &mut dyn FnMut(Change) -> Result<()>,
-) -> Result<()> {
-    let mut wanted = HashMap::new();
-    let mut replaced = Vec::new();
-    for diff in engine.diff(from, to)? {
-        match diff.kind {
-            DiffKind::Removed => put(Change::Remove(diff.path))?,
-            DiffKind::Added | DiffKind::Modified | DiffKind::Metadata => {
-                wanted.insert(diff.path, diff.kind);
+fn is_inside(path: &str, folder: &str) -> bool {
+    folder == "/" || path == folder || path.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Everything at and below a path. Restic also lists the folders above, which are left out.
+fn list_tree(engine: &impl Engine, snapshot: &str, path: &str) -> Result<Vec<Node>> {
+    let mut nodes = Vec::new();
+    engine.list(snapshot, Some(path), &mut |node| {
+        if is_inside(&node.path, path) {
+            nodes.push(node);
+        }
+        Ok(())
+    })?;
+    Ok(nodes)
+}
+
+type Put<'a> = &'a mut dyn FnMut(Change) -> Result<()>;
+
+/// Adds a small backup, following the list of changes stored inside it.
+fn add_changes(engine: &impl Engine, snapshot: &str, partial: &Partial, put: Put) -> Result<()> {
+    let mut nodes = Vec::new();
+    engine.list(snapshot, None, &mut |node| {
+        nodes.push(node);
+        Ok(())
+    })?;
+    let list_path = nodes
+        .iter()
+        .find(|n| n.path.rsplit('/').next() == Some(partial.changes.as_str()))
+        .map(|n| n.path.clone())
+        .context("its list of changes is missing")?;
+    let list: ChangeList = serde_json::from_slice(&engine.read(snapshot, &list_path)?)?;
+    if list.version != 1 {
+        bail!("it was made by a newer version of Fernback");
+    }
+    for path in list.removed {
+        put(Change::Remove(path))?;
+    }
+    let files: HashSet<_> = list.files.into_iter().collect();
+    let mut trees: HashMap<_, Vec<Node>> = list.trees.into_iter().map(|path| (path, vec![])).collect();
+    // The folders above each change, but not those above Fernback's own list.
+    let mut above = HashSet::new();
+    for path in files.iter().chain(trees.keys()) {
+        let mut at = parent(path);
+        while at != "/" && above.insert(at.to_owned()) {
+            at = parent(at);
+        }
+    }
+    let mut single = Vec::new();
+    for node in nodes {
+        if files.contains(&node.path) {
+            single.push(Change::Put(node));
+        } else if above.contains(&node.path) {
+            put(Change::Sync(node))?;
+        } else {
+            let mut at = node.path.as_str();
+            while at != "/" && !trees.contains_key(at) {
+                at = parent(at);
             }
-            DiffKind::TypeChanged => {
-                // The engine doesn't report children here, so handle the whole tree ourselves.
-                put(Change::RemoveTree(diff.path.clone()))?;
-                replaced.push(diff.path);
+            let at = at.to_owned();
+            if let Some(tree) = trees.get_mut(&at) {
+                tree.push(node);
             }
         }
     }
+    single.into_iter().try_for_each(&mut *put)?;
+    for (path, nodes) in trees {
+        // A folder that vanished before it was read is reported again next time.
+        if !nodes.is_empty() {
+            put(Change::SyncTree(path, nodes))?;
+        }
+    }
+    Ok(())
+}
+
+enum Wanted {
+    /// The engine compared the contents, and they differ.
+    Changed,
+    /// Only metadata changed.
+    Metadata,
+    /// Small backups touched it since the last full one, so compare it with the timeline.
+    Check,
+}
+
+/// Adds a full backup, given the last full one and the paths small backups touched in between.
+fn add_full(engine: &impl Engine, from: &str, touched: HashSet<String>, to: &str, put: Put) -> Result<()> {
+    let has_touched = !touched.is_empty();
+    let mut wanted: HashMap<String, Wanted> = touched.into_iter().map(|path| (path, Wanted::Check)).collect();
+    let mut replaced = Vec::new();
+    let Ok(diffs) = engine.diff(from, to) else {
+        // The older one may be damaged. This one can still be read by itself.
+        return put(Change::SyncTree("/".into(), list_tree(engine, to, "/")?));
+    };
+    for diff in diffs {
+        if diff.kind == DiffKind::TypeChanged {
+            // The engine doesn't report what is inside here, so go through the whole tree.
+            replaced.push(diff.path);
+        } else if diff.kind == DiffKind::Removed {
+            if !wanted.contains_key(&diff.path) {
+                put(Change::Remove(diff.path))?;
+            }
+        } else {
+            let kind = if diff.kind == DiffKind::Metadata { Wanted::Metadata } else { Wanted::Changed };
+            wanted.entry(diff.path).or_insert(kind);
+        }
+    }
     let mut missing: BTreeSet<String> =
-        wanted.iter().filter(|(_, kind)| **kind != DiffKind::Metadata).map(|(path, _)| path.clone()).collect();
+        wanted.iter().filter(|(_, kind)| !matches!(kind, Wanted::Metadata)).map(|(path, _)| path.clone()).collect();
     let mut each = |node: Node| {
         match wanted.get(&node.path) {
-            None => return Ok(()),
             // A new date or permission isn't a new version, but a link pointing elsewhere is.
-            Some(DiffKind::Metadata) if node.kind != Kind::Symlink => return Ok(()),
-            Some(DiffKind::Metadata) => {}
+            Some(Wanted::Metadata) if node.kind == Kind::Symlink => put(Change::Put(node)),
+            Some(Wanted::Metadata) | None => Ok(()),
             // Overlapping folder listings can mention a path twice.
-            Some(_) if !missing.remove(&node.path) => return Ok(()),
-            Some(_) => {}
+            Some(_) if !missing.remove(&node.path) => Ok(()),
+            Some(Wanted::Check) => put(Change::Sync(node)),
+            Some(Wanted::Changed) => put(Change::Put(node)),
         }
-        put(Change::Put(node))
     };
     let dirs: BTreeSet<_> = wanted.keys().map(|path| parent(path).to_owned()).collect();
-    if dirs.contains("/") || dirs.len() > MAX_DIR_LOOKUPS {
+    // Folders that small backups touched may be gone, so they can't be asked for by name.
+    if has_touched || dirs.contains("/") || dirs.len() > MAX_DIR_LOOKUPS {
         engine.list(to, None, &mut each)?;
     } else if !dirs.is_empty() {
         engine.list_dirs(to, &dirs.into_iter().collect::<Vec<_>>(), &mut each)?;
     }
-    if let Some(path) = missing.first() {
-        bail!("{} changed paths were not found in the snapshot, such as {path}", missing.len());
+    for path in missing {
+        match wanted[&path] {
+            Wanted::Check => put(Change::Remove(path))?,
+            _ => bail!("changed paths were not found in the snapshot, such as {path}"),
+        }
     }
     for path in replaced {
-        engine.list(to, Some(&path), &mut |node| {
-            // The listing also includes the folders above.
-            let inside = node.path == path || node.path.strip_prefix(&path).is_some_and(|rest| rest.starts_with('/'));
-            if inside { put(Change::Put(node)) } else { Ok(()) }
-        })?;
+        let nodes = list_tree(engine, to, &path)?;
+        put(Change::SyncTree(path, nodes))?;
     }
     Ok(())
 }

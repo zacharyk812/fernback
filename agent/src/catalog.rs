@@ -7,12 +7,16 @@
 use crate::engine::{Kind, Node, Snapshot};
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 3;
 const SCHEMA: &str = "
-CREATE TABLE snapshots(seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, time_ns INTEGER NOT NULL);
+CREATE TABLE snapshots(
+    seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, time_ns INTEGER NOT NULL,
+    full INTEGER NOT NULL  -- 0 if it holds only what changed
+);
+CREATE TABLE skipped(id TEXT PRIMARY KEY);  -- damaged snapshots
 CREATE TABLE paths(id INTEGER PRIMARY KEY, parent INTEGER, name TEXT NOT NULL, path TEXT NOT NULL UNIQUE);
 CREATE INDEX paths_parent ON paths(parent, name);
 CREATE TABLE versions(
@@ -32,11 +36,14 @@ CREATE VIRTUAL TABLE names USING fts5(name, content='paths', content_rowid='id',
 /// One difference between a snapshot and the one before it.
 #[derive(Debug, Clone)]
 pub enum Change {
-    /// The path is new, or its contents changed.
+    /// The path is new, or its contents changed. If it was a folder, everything below is gone.
     Put(Node),
+    /// The path looks like this now. Starts a new version only if that's different.
+    Sync(Node),
+    /// The path and everything below it looks exactly like this now.
+    SyncTree(String, Vec<Node>),
+    /// The path and everything below it is gone.
     Remove(String),
-    /// The path and everything below it is gone. Used when a folder becomes a file.
-    RemoveTree(String),
 }
 
 #[derive(Debug, Clone)]
@@ -46,10 +53,29 @@ pub struct Entry {
     pub kind: Kind,
     pub size: u64,
     pub mtime_ns: i64,
-    /// First and last remaining snapshots holding this version.
-    pub first: Snapshot,
-    pub last: Snapshot,
+    /// First and last remaining snapshots showing this version.
+    pub first: Point,
+    pub last: Point,
+    /// A snapshot that really holds this version. Small backups in between don't.
+    pub source: String,
     pub current: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Point {
+    pub id: String,
+    pub time_ns: i64,
+}
+
+/// How to put a folder back together from a full backup and the small ones after it.
+#[derive(Debug, Default)]
+pub struct FolderPlan {
+    /// The full backup to start from, if the folder is in it.
+    pub base: Option<String>,
+    /// In the base, but not wanted. Deepest first.
+    pub stale: Vec<Entry>,
+    /// Wanted, but missing from the base or different there.
+    pub newer: Vec<Entry>,
 }
 
 pub struct Catalog {
@@ -73,29 +99,57 @@ fn split(path: &str) -> Option<(&str, &str)> {
     Some((if parent.is_empty() { "/" } else { parent }, name))
 }
 
+/// For queries that aren't about one moment.
+const LATEST: &str = "9223372036854775807";
+
+/// The snapshot to read a version from, when looking at snapshot number `at`. The nearest
+/// full one is best, since folders are restored from it too. Failing that, the snapshot
+/// that introduced the version. Small ones in between show it, but don't hold it.
+fn source(at: &str) -> String {
+    format!(
+        "coalesce(
+            (SELECT seq FROM snapshots WHERE full AND seq BETWEEN v.first AND min(ifnull(v.last, {LATEST}), {at})
+             ORDER BY seq DESC LIMIT 1),
+            (SELECT seq FROM snapshots WHERE seq = v.first),
+            (SELECT min(seq) FROM snapshots WHERE full AND seq BETWEEN v.first AND ifnull(v.last, {LATEST})))"
+    )
+}
+
 // The snapshots at each end are looked up because cleanup may have removed the originals.
-const ENTRY: &str = "
-SELECT p.path, p.name, v.kind, v.size, v.mtime_ns, a.id, a.time_ns, b.id, b.time_ns, v.last IS NULL
-FROM versions v JOIN paths p ON p.id = v.path_id
-JOIN snapshots a ON a.seq = (SELECT min(seq) FROM snapshots WHERE seq >= v.first)
-JOIN snapshots b ON b.seq = (SELECT max(seq) FROM snapshots WHERE seq <= ifnull(v.last, 9223372036854775807))
-";
+fn entry_sql(at: &str) -> String {
+    format!(
+        "SELECT p.path, p.name, v.kind, v.size, v.mtime_ns, a.id, a.time_ns, b.id, b.time_ns, v.last IS NULL, c.id
+         FROM versions v JOIN paths p ON p.id = v.path_id
+         JOIN snapshots a ON a.seq = (SELECT min(seq) FROM snapshots WHERE seq >= v.first)
+         JOIN snapshots b ON b.seq = (SELECT max(seq) FROM snapshots WHERE seq <= ifnull(v.last, {LATEST}))
+         JOIN snapshots c ON c.seq = {}",
+        source(at)
+    )
+}
+
+const BELOW: &str = "WITH RECURSIVE below(id) AS (
+    SELECT id FROM paths WHERE path = ?1 UNION ALL SELECT p.id FROM paths p JOIN below ON p.parent = below.id)";
+
+fn kind_from(code: i64) -> Kind {
+    match code {
+        0 => Kind::File,
+        1 => Kind::Dir,
+        2 => Kind::Symlink,
+        _ => Kind::Other,
+    }
+}
 
 fn entry(row: &Row) -> rusqlite::Result<Entry> {
     Ok(Entry {
         path: row.get(0)?,
         name: row.get(1)?,
-        kind: match row.get(2)? {
-            0i64 => Kind::File,
-            1 => Kind::Dir,
-            2 => Kind::Symlink,
-            _ => Kind::Other,
-        },
+        kind: kind_from(row.get(2)?),
         size: row.get::<_, i64>(3)? as u64,
         mtime_ns: row.get(4)?,
-        first: Snapshot { id: row.get(5)?, time_ns: row.get(6)? },
-        last: Snapshot { id: row.get(7)?, time_ns: row.get(8)? },
+        first: Point { id: row.get(5)?, time_ns: row.get(6)? },
+        last: Point { id: row.get(7)?, time_ns: row.get(8)? },
         current: row.get(9)?,
+        source: row.get(10)?,
     })
 }
 
@@ -123,10 +177,40 @@ fn path_id(tx: &Transaction, parents: &mut HashMap<String, i64>, path: &str) -> 
     Ok(id)
 }
 
-/// Ends the current version of a path just before snapshot `seq`.
-fn close(tx: &Transaction, path_id: i64, seq: i64) -> Result<()> {
-    tx.prepare_cached("UPDATE versions SET last = ? - 1 WHERE path_id = ? AND last IS NULL")?
-        .execute([seq, path_id])?;
+/// Ends the current versions of a path and everything below it, just before snapshot `seq`.
+fn close_tree(tx: &Transaction, path_id: i64, seq: i64) -> Result<()> {
+    tx.prepare_cached(
+        "WITH RECURSIVE below(id) AS (SELECT ?1 UNION ALL SELECT p.id FROM paths p JOIN below ON p.parent = below.id)
+         UPDATE versions SET last = ?2 - 1 WHERE last IS NULL AND path_id IN (SELECT id FROM below)",
+    )?
+    .execute([path_id, seq])?;
+    Ok(())
+}
+
+fn put(tx: &Transaction, parents: &mut HashMap<String, i64>, seq: i64, node: &Node, always: bool) -> Result<()> {
+    let id = path_id(tx, parents, &node.path)?;
+    let old: Option<(i64, i64, i64)> = tx
+        .prepare_cached("SELECT kind, size, mtime_ns FROM versions WHERE path_id = ? AND last IS NULL")?
+        .query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .optional()?;
+    if let Some((kind, size, mtime)) = old {
+        let kind = kind_from(kind);
+        // A folder's own date changes whenever its contents do, so it doesn't count.
+        let same = kind == node.kind && (kind == Kind::Dir || (size, mtime) == (node.size as i64, node.mtime_ns));
+        if same && !always {
+            return Ok(());
+        }
+        if kind == Kind::Dir && node.kind != Kind::Dir {
+            close_tree(tx, id, seq)?;
+        } else {
+            tx.prepare_cached("UPDATE versions SET last = ? - 1 WHERE path_id = ? AND last IS NULL")?
+                .execute([seq, id])?;
+        }
+        // Two changes to one path in the same snapshot would leave an empty range behind.
+        tx.prepare_cached("DELETE FROM versions WHERE path_id = ? AND last < first")?.execute([id])?;
+    }
+    tx.prepare_cached("INSERT INTO versions(path_id, first, kind, size, mtime_ns) VALUES (?, ?, ?, ?, ?)")?
+        .execute(params![id, seq, kind_code(node.kind), node.size as i64, node.mtime_ns])?;
     Ok(())
 }
 
@@ -149,7 +233,7 @@ impl Catalog {
         let tx = self.db.transaction()?;
         tx.execute_batch(
             "DROP TABLE IF EXISTS names; DROP TABLE IF EXISTS versions;
-             DROP TABLE IF EXISTS paths; DROP TABLE IF EXISTS snapshots;",
+             DROP TABLE IF EXISTS paths; DROP TABLE IF EXISTS snapshots; DROP TABLE IF EXISTS skipped;",
         )?;
         tx.execute_batch(SCHEMA)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -157,9 +241,9 @@ impl Catalog {
     }
 
     /// Oldest first.
-    pub fn snapshots(&self) -> Result<Vec<Snapshot>> {
+    pub fn snapshots(&self) -> Result<Vec<Point>> {
         let mut query = self.db.prepare("SELECT id, time_ns FROM snapshots ORDER BY seq")?;
-        let rows = query.query_map([], |r| Ok(Snapshot { id: r.get(0)?, time_ns: r.get(1)? }))?;
+        let rows = query.query_map([], |r| Ok(Point { id: r.get(0)?, time_ns: r.get(1)? }))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -172,38 +256,35 @@ impl Catalog {
         let tx = self.db.transaction()?;
         let seq: i64 = tx.query_row("SELECT ifnull(max(seq), 0) + 1 FROM snapshots", [], |r| r.get(0))?;
         tx.execute(
-            "INSERT INTO snapshots(seq, id, time_ns) VALUES (?, ?, ?)",
-            params![seq, snapshot.id, snapshot.time_ns],
+            "INSERT INTO snapshots(seq, id, time_ns, full) VALUES (?, ?, ?, ?)",
+            params![seq, snapshot.id, snapshot.time_ns, snapshot.partial.is_none()],
         )?;
         let mut parents = HashMap::new();
         fill(&mut |change| {
             match change {
-                Change::Put(node) => {
-                    let id = path_id(&tx, &mut parents, &node.path)?;
-                    close(&tx, id, seq)?;
-                    tx.prepare_cached(
-                        "INSERT INTO versions(path_id, first, kind, size, mtime_ns) VALUES (?, ?, ?, ?, ?)",
-                    )?
-                    .execute(params![
-                        id,
-                        seq,
-                        kind_code(node.kind),
-                        node.size as i64,
-                        node.mtime_ns
-                    ])?;
-                }
+                Change::Put(node) => put(&tx, &mut parents, seq, &node, true)?,
+                Change::Sync(node) => put(&tx, &mut parents, seq, &node, false)?,
                 Change::Remove(path) => {
                     let id = path_id(&tx, &mut parents, &path)?;
-                    close(&tx, id, seq)?;
+                    close_tree(&tx, id, seq)?;
                 }
-                Change::RemoveTree(path) => {
-                    let id = path_id(&tx, &mut parents, &path)?;
-                    tx.prepare_cached(
-                        "WITH RECURSIVE below(id) AS (
-                             SELECT ?1 UNION ALL SELECT p.id FROM paths p JOIN below ON p.parent = below.id)
-                         UPDATE versions SET last = ?2 - 1 WHERE last IS NULL AND path_id IN (SELECT id FROM below)",
-                    )?
-                    .execute([id, seq])?;
+                Change::SyncTree(path, nodes) => {
+                    let mut gone = tx
+                        .prepare_cached(&format!(
+                            "{BELOW} SELECT p.path, p.id FROM below JOIN paths p ON p.id = below.id
+                             JOIN versions v ON v.path_id = p.id AND v.last IS NULL"
+                        ))?
+                        .query_map([&path], |r| Ok((r.get(0)?, r.get(1)?)))?
+                        .collect::<rusqlite::Result<HashMap<String, i64>>>()?;
+                    for node in &nodes {
+                        gone.remove(&node.path);
+                    }
+                    for id in gone.into_values() {
+                        close_tree(&tx, id, seq)?;
+                    }
+                    for node in &nodes {
+                        put(&tx, &mut parents, seq, node, false)?;
+                    }
                 }
             }
             Ok(())
@@ -220,11 +301,7 @@ impl Catalog {
         for id in ids {
             tx.prepare_cached("DELETE FROM snapshots WHERE id = ?")?.execute([id])?;
         }
-        tx.execute(
-            "DELETE FROM versions WHERE NOT EXISTS (
-                 SELECT 1 FROM snapshots WHERE seq BETWEEN first AND ifnull(last, 9223372036854775807))",
-            [],
-        )?;
+        tx.execute(&format!("DELETE FROM versions AS v WHERE {} IS NULL", source(LATEST)), [])?;
         Ok(tx.commit()?)
     }
 
@@ -242,8 +319,8 @@ impl Catalog {
         }
     }
 
-    fn entries(&self, tail: &str, params: impl rusqlite::Params) -> Result<Vec<Entry>> {
-        let mut query = self.db.prepare_cached(&format!("{ENTRY} {tail}"))?;
+    fn entries(&self, at: &str, tail: &str, params: impl rusqlite::Params) -> Result<Vec<Entry>> {
+        let mut query = self.db.prepare_cached(&format!("{} {tail}", entry_sql(at)))?;
         let rows = query.query_map(params, entry)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -251,6 +328,7 @@ impl Catalog {
     /// A folder's contents as of a snapshot, or the latest.
     pub fn children(&self, dir: &str, snapshot: Option<&str>) -> Result<Vec<Entry>> {
         self.entries(
+            "?2",
             "WHERE p.parent = (SELECT id FROM paths WHERE path = ?1) AND v.first <= ?2
              AND (v.last IS NULL OR v.last >= ?2) ORDER BY p.name",
             params![dir, self.seq(snapshot)?],
@@ -260,15 +338,78 @@ impl Catalog {
     /// One path as of a snapshot, or the latest.
     pub fn get(&self, path: &str, snapshot: Option<&str>) -> Result<Option<Entry>> {
         let found = self.entries(
+            "?2",
             "WHERE p.path = ?1 AND v.first <= ?2 AND (v.last IS NULL OR v.last >= ?2)",
             params![path, self.seq(snapshot)?],
         )?;
         Ok(found.into_iter().next())
     }
 
+    /// The newest full snapshot, and every path that small backups changed after it.
+    pub fn since_full(&self) -> Result<Option<(String, HashSet<String>)>> {
+        let full = self
+            .db
+            .query_row("SELECT seq, id FROM snapshots WHERE full ORDER BY seq DESC LIMIT 1", [], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get(1)?))
+            })
+            .optional()?;
+        let Some((seq, id)) = full else { return Ok(None) };
+        let mut query = self.db.prepare(
+            "SELECT p.path FROM versions v JOIN paths p ON p.id = v.path_id WHERE v.first > ?1 OR v.last >= ?1",
+        )?;
+        let paths = query.query_map([seq], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(Some((id, paths)))
+    }
+
+    /// Works out how to rebuild a folder as of a snapshot, or the latest.
+    pub fn folder_plan(&self, path: &str, snapshot: Option<&str>) -> Result<FolderPlan> {
+        let seq = self.seq(snapshot)?;
+        let base: Option<(i64, String)> = self
+            .db
+            .query_row("SELECT seq, id FROM snapshots WHERE full AND seq <= ? ORDER BY seq DESC LIMIT 1", [seq], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?;
+        let (base_seq, base) = base.context("the full backup this depends on is missing")?;
+        let below = |at: &str, tail: &str, params: &[&dyn rusqlite::ToSql]| -> Result<Vec<Entry>> {
+            let mut query =
+                self.db.prepare_cached(&format!("{BELOW} {} WHERE v.path_id IN below AND {tail}", entry_sql(at)))?;
+            Ok(query.query_map(params, entry)?.collect::<rusqlite::Result<_>>()?)
+        };
+        const SHOWN_IN_BASE: &str = "v.first <= ?2 AND (v.last IS NULL OR v.last >= ?2)";
+        let in_base: bool = self.db.query_row(
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM versions v JOIN paths p ON p.id = v.path_id
+                 WHERE p.path = ?1 AND v.kind = 1 AND {SHOWN_IN_BASE})"
+            ),
+            params![path, base_seq],
+            |r| r.get(0),
+        )?;
+        let stale = if in_base {
+            below(
+                "?2",
+                &format!(
+                    "{SHOWN_IN_BASE} AND NOT EXISTS (SELECT 1 FROM versions n WHERE n.path_id = v.path_id
+                     AND n.kind = v.kind AND n.first <= ?3 AND (n.last IS NULL OR n.last >= ?3))
+                     ORDER BY length(p.path) DESC"
+                ),
+                &[&path, &base_seq, &seq],
+            )?
+        } else {
+            vec![]
+        };
+        let shown = "v.first <= ?2 AND (v.last IS NULL OR v.last >= ?2)";
+        let newer = if in_base {
+            below("?2", &format!("{shown} AND v.first > ?3 ORDER BY length(p.path)"), &[&path, &seq, &base_seq])?
+        } else {
+            below("?2", &format!("{shown} ORDER BY length(p.path)"), &[&path, &seq])?
+        };
+        Ok(FolderPlan { base: in_base.then_some(base), stale, newer })
+    }
+
     /// Every version of a path, newest first.
     pub fn history(&self, path: &str) -> Result<Vec<Entry>> {
-        self.entries("WHERE p.path = ? ORDER BY v.first DESC", [path])
+        self.entries(LATEST, "WHERE p.path = ? ORDER BY v.first DESC", [path])
     }
 
     /// The newest version of each path whose name contains `text`, including deleted files.
@@ -277,21 +418,44 @@ impl Catalog {
         if text.chars().count() >= 3 {
             let phrase = format!("\"{}\"", text.replace('"', "\"\""));
             self.entries(
+                LATEST,
                 &format!("WHERE p.id IN (SELECT rowid FROM names WHERE names MATCH ?1) AND {NEWEST} LIMIT ?2"),
                 params![phrase, limit as i64],
             )
         } else {
             // The index needs three characters, so shorter searches read every name.
             self.entries(
+                LATEST,
                 &format!("WHERE instr(lower(p.name), lower(?1)) > 0 AND {NEWEST} LIMIT ?2"),
                 params![text, limit as i64],
             )
         }
     }
 
+    /// The most recently modified files in the latest snapshot.
+    pub fn recent_files(&self, since_ns: i64, limit: usize) -> Result<Vec<String>> {
+        let mut query = self.db.prepare(
+            "SELECT p.path FROM versions v JOIN paths p ON p.id = v.path_id
+             WHERE v.last IS NULL AND v.kind = 0 AND v.mtime_ns >= ? ORDER BY v.mtime_ns DESC LIMIT ?",
+        )?;
+        Ok(query.query_map([since_ns, limit as i64], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Damaged snapshots that were left out of the timeline.
+    pub fn skipped(&self) -> Result<HashSet<String>> {
+        let mut query = self.db.prepare("SELECT id FROM skipped")?;
+        Ok(query.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn skip(&self, snapshot: &str) -> Result<()> {
+        self.db.execute("INSERT OR IGNORE INTO skipped(id) VALUES (?)", [snapshot])?;
+        Ok(())
+    }
+
     /// Random files from the latest snapshot.
     pub fn sample_files(&self, count: usize) -> Result<Vec<Entry>> {
         self.entries(
+            LATEST,
             "WHERE v.id IN (SELECT id FROM versions WHERE last IS NULL AND kind = 0 ORDER BY random() LIMIT ?)",
             [count as i64],
         )
@@ -305,8 +469,11 @@ mod tests {
     fn file(path: &str, size: u64) -> Change {
         Change::Put(Node { path: path.into(), kind: Kind::File, size, mtime_ns: size as i64 })
     }
+    fn folder(path: &str) -> Change {
+        Change::Put(Node { path: path.into(), kind: Kind::Dir, size: 0, mtime_ns: 0 })
+    }
     fn snap(n: i64) -> Snapshot {
-        Snapshot { id: format!("snap{n}"), time_ns: n }
+        Snapshot { id: format!("snap{n}"), time_ns: n, partial: None }
     }
     fn catalog(days: &[Vec<Change>]) -> (tempfile::TempDir, Catalog) {
         let dir = tempfile::tempdir().unwrap();
@@ -353,8 +520,8 @@ mod tests {
     #[test]
     fn replacing_a_folder_ends_everything_below_it() {
         let (_dir, c) = catalog(&[
-            vec![file("/d/deep/one", 1), file("/dx/two", 1)],
-            vec![Change::RemoveTree("/d".into()), file("/d", 5)],
+            vec![folder("/d"), folder("/d/deep"), file("/d/deep/one", 1), file("/dx/two", 1)],
+            vec![file("/d", 5)],
         ]);
         assert!(c.get("/d/deep/one", None).unwrap().is_none());
         assert!(c.get("/d/deep/one", Some("snap1")).unwrap().is_some());

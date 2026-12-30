@@ -4,3 +4,4 @@ pub mod app;
 pub mod catalog;
 pub mod changes;
 pub mod engine;
+pub mod plan;

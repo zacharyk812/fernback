@@ -28,10 +28,8 @@ Measured on an M1 Pro with internal storage and generated files.
 | Question | Answer |
 |---|---|
 | Is the timeline fast with 500,000 files and 300 snapshots? | Yes. Searches took under 90 ms, folders and file history under 1 ms, using 171 MB |
-| Can file-change events avoid a full scan? | Yes, when nothing changed: about 1.3 s instead of 15 s for 200,000 files. Any relevant change still needs a full scan |
+| Can file-change events avoid a full scan? | Yes. With 200,000 files, saving 735 edits across 147 folders took 5.5 s, against 18 s for a full backup |
 | Can a snapshot mounted at a fixed path keep repeat backups fast? | Not tested yet |
-
-Still to measure: how often a real home folder has an hour with no relevant changes.
 
 ## Design decisions
 
@@ -43,6 +41,10 @@ Still to measure: how often a real home folder has an hour with no relevant chan
 
 - **Treat a cut-off change list as an error.** `restic diff --quiet` prints no changes and still reports success.
 - **Expand folders that replace files ourselves.** `restic diff` reports the swap, but not the files inside.
+
+- **Scan everything daily, and only save changes in between.** Real home folders rarely have an hour with no changes, so skipping quiet hours isn't enough.
+- **Clean up in chains.** A small backup needs every snapshot back to its full one. Cleanup must remove the newest small ones first, or a whole chain at once.
+- **Cleanup must keep the last copy of a file that has become unreadable,** since newer snapshots don't have it.
 
 ## Rules
 

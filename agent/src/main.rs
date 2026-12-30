@@ -1,9 +1,10 @@
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Local};
 use clap::{Parser, Subcommand};
-use fernback_agent::app::{self, App, BackupResult, DEFAULT_EXCLUDES, Profile, snapshot_path};
+use fernback_agent::app::{self, App, BackupKind, DEFAULT_EXCLUDES, Profile, snapshot_path};
 use fernback_agent::catalog::Entry;
 use fernback_agent::engine::{Engine, Kind, Password, Restic};
+use fernback_agent::plan::is_excluded;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -34,7 +35,7 @@ enum Command {
         #[arg(required = true)]
         sources: Vec<PathBuf>,
     },
-    /// Back up now, unless nothing has changed
+    /// Back up what changed, or everything once a day
     Backup {
         /// Scan every file, even if the system reports no changes
         #[arg(long)]
@@ -116,7 +117,7 @@ fn describe(entry: &Entry) -> String {
         Kind::Symlink => "link".into(),
         Kind::Other => "other".into(),
     };
-    format!("{}  {:>14}  modified {}", short(&entry.last.id), size, date(entry.mtime_ns))
+    format!("{}  {:>14}  modified {}", short(&entry.source), size, date(entry.mtime_ns))
 }
 
 /// Accepts relative paths, and paths that no longer exist.
@@ -146,9 +147,12 @@ fn run() -> Result<ExitCode> {
         if let Some(source) = sources.iter().find(|s| s.starts_with(&repo)) {
             bail!("{} is inside the backup folder", source.display());
         }
+        let excludes: Vec<_> = DEFAULT_EXCLUDES.iter().map(|s| s.to_string()).collect();
+        if let Some(source) = sources.iter().find(|s| is_excluded(s, &excludes)) {
+            bail!("{} is inside a folder that Fernback skips", source.display());
+        }
         let password_file =
             password_file.map(|p| p.canonicalize()).transpose().context("can't read the password file")?;
-        let excludes = DEFAULT_EXCLUDES.iter().map(|s| s.to_string()).collect();
         let profile = Profile { repo, sources, excludes, password_file };
         restic(cli.restic, &home, &profile)?.init()?;
         app::save_profile(&home, &profile)?;
@@ -162,22 +166,28 @@ fn run() -> Result<ExitCode> {
     let mut app = App::open(restic(cli.restic, &home, &profile)?, profile, &home)?;
     match cli.command {
         Command::Init { .. } => unreachable!("handled above"),
-        Command::Backup { full } => match app.backup(full)? {
-            BackupResult::NothingChanged => println!("Nothing has changed since the last backup."),
-            BackupResult::Done(done) => {
-                println!(
-                    "Backed up {} files, {} new bytes. Snapshot {}",
-                    done.files,
-                    done.bytes_added,
-                    short(&done.snapshot_id)
-                );
-                if !done.errors.is_empty() {
-                    eprintln!("Some files could NOT be backed up:");
-                    done.errors.iter().for_each(|e| eprintln!("  {e}"));
-                    return Ok(ExitCode::from(3));
+        Command::Backup { full } => {
+            let report = app.backup(full)?;
+            app.take_warnings().iter().for_each(|w| eprintln!("Warning: {w}"));
+            let id = short(report.snapshot_id.as_deref().unwrap_or_default());
+            match report.kind {
+                BackupKind::Nothing => println!("Nothing has changed since the last backup."),
+                BackupKind::Changes => {
+                    println!(
+                        "Backed up {} changed files, {} new bytes. Snapshot {id}",
+                        report.files, report.bytes_added
+                    )
+                }
+                BackupKind::Full => {
+                    println!("Backed up all {} files, {} new bytes. Snapshot {id}", report.files, report.bytes_added)
                 }
             }
-        },
+            if !report.unreadable.is_empty() {
+                eprintln!("Some files are NOT backed up:");
+                report.unreadable.iter().for_each(|e| eprintln!("  {e}"));
+                return Ok(ExitCode::from(3));
+            }
+        }
         Command::Snapshots => {
             for s in app.catalog().snapshots()? {
                 println!("{}  {}", short(&s.id), date(s.time_ns));
@@ -220,6 +230,7 @@ fn run() -> Result<ExitCode> {
         }
         Command::Rebuild => {
             app.rebuild()?;
+            app.take_warnings().iter().for_each(|w| eprintln!("Warning: {w}"));
             println!("Timeline rebuilt from {} snapshots.", app.catalog().snapshots()?.len());
         }
     }

@@ -2,12 +2,15 @@
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// Marks the snapshots Fernback made, so other restic snapshots in the repo are left alone.
 const TAG: &str = "fernback";
+/// Tags on small backups: what they build on, and the file listing their changes.
+const BASE_TAG: &str = "fernback-base:";
+const CHANGES_TAG: &str = "fernback-changes:";
 /// Most arguments of one kind to pass to a single restic call.
 const ARG_CHUNK: usize = 200;
 
@@ -32,6 +35,16 @@ pub struct Node {
 pub struct Snapshot {
     pub id: String,
     pub time_ns: i64,
+    /// Set if this holds only what changed since another snapshot.
+    pub partial: Option<Partial>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Partial {
+    /// The snapshot just before this one. Without it, this one can't show whole folders.
+    pub base: String,
+    /// Name of the file inside this snapshot that lists its changes.
+    pub changes: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,12 +71,19 @@ pub struct BackupOutcome {
     pub files: u64,
     pub bytes_added: u64,
     /// Problems reading the source. The snapshot exists but is missing these files.
-    pub errors: Vec<String>,
+    pub errors: Vec<ReadError>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReadError {
+    pub path: Option<PathBuf>,
+    pub message: String,
 }
 
 pub trait Engine {
     fn init(&self) -> Result<()>;
-    fn backup(&self, sources: &[PathBuf], excludes: &[String]) -> Result<BackupOutcome>;
+    /// Backs up `targets` whole. `partial` marks a backup that holds only changes.
+    fn backup(&self, targets: &[PathBuf], excludes: &[String], partial: Option<&Partial>) -> Result<BackupOutcome>;
     /// Fernback's snapshots, oldest first.
     fn snapshots(&self) -> Result<Vec<Snapshot>>;
     /// Every node in a snapshot, or everything at and below `under`.
@@ -71,6 +91,10 @@ pub trait Engine {
     /// The given folders and their direct children.
     fn list_dirs(&self, snapshot: &str, dirs: &[String], each: &mut dyn FnMut(Node) -> Result<()>) -> Result<()>;
     fn diff(&self, from: &str, to: &str) -> Result<Vec<Diff>>;
+    /// Removes a snapshot that turned out to be wrong.
+    fn discard(&self, snapshot: &str) -> Result<()>;
+    /// The contents of one small file.
+    fn read(&self, snapshot: &str, path: &str) -> Result<Vec<u8>>;
     /// Restores `names`, which are paths relative to the folder `dir`, into `target`.
     fn restore(&self, snapshot: &str, dir: &str, names: &[String], target: &Path) -> Result<()>;
 }
@@ -102,6 +126,8 @@ struct RawNode {
 struct RawSnapshot {
     id: String,
     time: String,
+    #[serde(default)]
+    tags: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -115,6 +141,19 @@ struct RawSummary {
     snapshot_id: String,
     total_files_processed: u64,
     data_added: u64,
+}
+
+/// Restic reports most problems as JSON, but some as plain text.
+fn read_error(line: &str) -> Option<ReadError> {
+    if line.trim().is_empty() || message_type(line).as_deref() == Some("exit_error") {
+        return None;
+    }
+    if let Some(path) = line.strip_suffix(" does not exist, skipping") {
+        return Some(ReadError { path: Some(path.into()), message: line.to_owned() });
+    }
+    let json: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
+    let path = json["item"].as_str().filter(|p| !p.is_empty()).map(PathBuf::from);
+    Some(ReadError { path, message: json["error"]["message"].as_str().unwrap_or(line).to_owned() })
 }
 
 pub fn parse_time(text: &str) -> Result<i64> {
@@ -222,13 +261,24 @@ impl Engine for Restic {
         self.run_ok("creating the backup", cmd, &mut |_| Ok(()))
     }
 
-    fn backup(&self, sources: &[PathBuf], excludes: &[String]) -> Result<BackupOutcome> {
+    fn backup(&self, targets: &[PathBuf], excludes: &[String], partial: Option<&Partial>) -> Result<BackupOutcome> {
         let mut cmd = self.command();
+        // Grouping by tags means full backups are only ever compared with other full ones.
         cmd.args(["backup", "--quiet", "--tag", TAG, "--group-by", "host,tags"]);
+        if let Some(Partial { base, changes }) = partial {
+            cmd.arg("--tag").arg(format!("{BASE_TAG}{base},{CHANGES_TAG}{changes}"));
+        }
         for pattern in excludes {
             cmd.arg(format!("--exclude={pattern}"));
         }
-        cmd.arg("--").args(sources);
+        // Thousands of paths don't fit on a command line, and this format needs no escaping.
+        let mut list = tempfile::NamedTempFile::new()?;
+        for target in targets {
+            list.write_all(target.to_str().context("path is not valid Unicode")?.as_bytes())?;
+            list.write_all(&[0])?;
+        }
+        list.flush()?;
+        cmd.arg("--files-from-raw").arg(list.path());
         let mut summary = None;
         let (code, errors) = self.run(cmd, &mut |line| {
             if message_type(line).as_deref() == Some("summary") {
@@ -240,9 +290,9 @@ impl Engine for Restic {
         let Some(summary) = summary.filter(|_| code == 0 || code == 3) else {
             bail!("backup failed (restic exit {code}): {}", errors.trim());
         };
-        let mut errors: Vec<String> = if code == 3 { errors.lines().map(str::to_owned).collect() } else { vec![] };
+        let mut errors: Vec<_> = errors.lines().filter_map(read_error).collect();
         if code == 3 && errors.is_empty() {
-            errors.push("restic could not read some files".into());
+            errors.push(ReadError { path: None, message: "restic could not read some files".into() });
         }
         Ok(BackupOutcome {
             snapshot_id: summary.snapshot_id,
@@ -263,7 +313,16 @@ impl Engine for Restic {
         let raw: Vec<RawSnapshot> = serde_json::from_str(&text)?;
         let mut all = raw
             .into_iter()
-            .map(|s| Ok(Snapshot { time_ns: parse_time(&s.time)?, id: s.id }))
+            .map(|s| {
+                let tag = |prefix| s.tags.iter().find_map(|t| t.strip_prefix(prefix)).map(str::to_owned);
+                let partial = match (tag(BASE_TAG), tag(CHANGES_TAG)) {
+                    (Some(base), Some(changes)) => Some(Partial { base, changes }),
+                    (None, None) => None,
+                    // Never mistake a damaged small backup for a full one.
+                    _ => Some(Partial { base: String::new(), changes: String::new() }),
+                };
+                Ok(Snapshot { time_ns: parse_time(&s.time)?, id: s.id, partial })
+            })
             .collect::<Result<Vec<_>>>()?;
         all.sort_by_key(|s| s.time_ns);
         Ok(all)
@@ -318,6 +377,22 @@ impl Engine for Restic {
             bail!("restic's list of changes was cut short");
         }
         Ok(out)
+    }
+
+    fn discard(&self, snapshot: &str) -> Result<()> {
+        let mut cmd = self.command();
+        cmd.args(["forget", "--", snapshot]);
+        self.run_ok("removing a snapshot", cmd, &mut |_| Ok(()))
+    }
+
+    fn read(&self, snapshot: &str, path: &str) -> Result<Vec<u8>> {
+        let mut cmd = self.command();
+        cmd.args(["dump", "--", snapshot, path]);
+        let output = cmd.output()?;
+        if !output.status.success() {
+            bail!("could not read {path} from the backup: {}", String::from_utf8_lossy(&output.stderr).trim());
+        }
+        Ok(output.stdout)
     }
 
     fn restore(&self, snapshot: &str, dir: &str, names: &[String], target: &Path) -> Result<()> {
