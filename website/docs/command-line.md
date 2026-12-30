@@ -19,6 +19,7 @@ alias fernback="$PWD/target/release/fernback"
 Put your password in a file that only you can read, then:
 
 ```sh
+# On Linux, drives are usually in /media or /run/media instead of /Volumes
 fernback init --repo /Volumes/Drive/Fernback --password-file ~/.fernback-password ~/Documents
 fernback backup
 ```
@@ -35,6 +36,7 @@ fernback restore ~/Documents/Budget.numbers --to ~/Restored
 
 ```sh
 fernback agent install     # Mac only: starts now and at every login
+fernback agent run         # any system: runs until you stop it
 fernback status            # exits with 1 if something needs attention
 fernback agent uninstall
 ```

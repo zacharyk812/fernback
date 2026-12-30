@@ -15,10 +15,36 @@ const leaf = { dark: 'var(--frond-dark)', light: 'var(--frond-light)', stem: 'va
 // Takes the colour of the text around it.
 const mark = readFileSync('../brand/mark.svg', 'utf8').trim().replace(/#[0-9a-f]{6}/, 'currentColor').replace('<svg', '<svg aria-hidden="true"')
 
+// Each visitor sees the parts for their own system. Without scripts, that's the Mac.
+const systems = { mac: 'Mac', windows: 'Windows', linux: 'Linux' }
+const only = (os, html, tag = 'span') => `<${tag} class="only-${os}">${html}</${tag}>`
+const each = (parts, tag) => Object.entries(parts).map(([os, html]) => only(os, html, tag)).join('')
+// ?os=windows shows another system, for links and for testing. A choice made with the switch is remembered.
+const detect = `(() => {
+  const all = ${JSON.stringify(Object.keys(systems))}, asked = new URLSearchParams(location.search).get('os')
+  let saved = null
+  try { saved = localStorage.getItem('os') } catch {}
+  const agent = navigator.userAgent
+  const own = /Windows/.test(agent) ? 'windows' : /Linux|X11|CrOS/.test(agent) && !/Android/.test(agent) ? 'linux' : 'mac'
+  const show = os => {
+    document.documentElement.dataset.os = os
+    document.querySelectorAll('[data-show]').forEach(b => b.setAttribute('aria-pressed', b.dataset.show === os))
+  }
+  show([asked, saved, own].find(os => all.includes(os)))
+  addEventListener('DOMContentLoaded', () => show(document.documentElement.dataset.os))
+  addEventListener('click', event => {
+    const os = event.target.closest?.('[data-show]')?.dataset.show
+    if (!os) return
+    show(os)
+    try { localStorage.setItem('os', os) } catch {}
+  })
+})()`
+const switcher = `<div class="switch" role="group" aria-label="Show Fernback for">${Object.entries(systems).map(([os, name]) => `<button type="button" data-show="${os}" aria-pressed="${os === 'mac'}">${name}</button>`).join('')}</div>`
+
 function page({ path, title, description, body, className = '' }) {
   const nav = (href, text) => `<a href="${link(href)}"${path.startsWith(href) ? ' aria-current="page"' : ''}>${text}</a>`
   const html = `<!doctype html>
-<html lang="en">
+<html lang="en" data-os="mac">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -30,6 +56,7 @@ function page({ path, title, description, body, className = '' }) {
 <link rel="icon" href="${link('/icon.svg')}" type="image/svg+xml">
 <link rel="preload" href="${link('/grotesk.woff2')}" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="${link('/style.css')}">
+<script>${detect}</script>
 </head>
 <body class="${className}">
 <a class="skip" href="#main">Skip to content</a>
@@ -50,16 +77,41 @@ function page({ path, title, description, body, className = '' }) {
 }
 
 const buttons = release.version
-  ? `<a class="button" href="${release.mac}">Download for Mac</a><a class="button quiet" href="${release.windows}">Download for Windows</a>`
-  : `<a class="button" href="${link('/download/')}">Download</a><a class="button quiet" href="${repo}">View the source</a>`
+  ? `<a class="button only-mac" href="${release.mac}">Download for Mac</a><a class="button only-windows" href="${release.windows}">Download for Windows</a><a class="button only-linux" href="${link('/docs/command-line/')}">Get the command line</a><a class="button quiet" href="${link('/download/')}">Other systems</a>`
+  : `${each({ mac: 'Download for Mac', windows: 'Download for Windows' }, 'span').replace(/<span class="(only-\w+)">(.*?)<\/span>/g, (_, only, text) => `<a class="button ${only}" href="${link('/download/')}">${text}</a>`)}<a class="button only-linux" href="${link('/docs/command-line/')}">Get the command line</a><a class="button quiet" href="${repo}">View the source</a>`
 const notice = release.version ? `Version ${release.version}` : 'In development. There is no release yet.'
 
-const shot = (name, alt, className = '') => {
-  const image = theme => `/shots/${name}-${theme}.png`
+const picture = (os, name, alt) => {
+  const image = theme => `/shots/${os}-${name}-${theme}.png`
   if (!existsSync('public' + image('light'))) throw new Error(`missing public${image('light')}`)
   const bytes = readFileSync('public' + image('light'))
   const [width, height] = [bytes.readUInt32BE(16), bytes.readUInt32BE(20)]
-  return `<picture class="shot ${className}"><source srcset="${link(image('dark'))}" media="(prefers-color-scheme: dark)"><img src="${link(image('light'))}" width="${width}" height="${height}" alt="${alt}"></picture>`
+  // Lazy, so that nobody downloads the pictures for other systems.
+  return `<picture><source srcset="${link(image('dark'))}" media="(prefers-color-scheme: dark)"><img src="${link(image('light'))}" width="${width}" height="${height}" alt="${alt}" loading="lazy"></picture>`
+}
+
+// Until the Windows app has pictures of its own, say that these are from the Mac.
+const hasWindows = existsSync('public/shots/windows-overview-light.png')
+const shot = (name, alt, terminal) => `<div class="shot">${only('mac', picture('mac', name, alt), 'div')}${only('windows', hasWindows ? picture('windows', name, alt) : `${picture('mac', name, alt)}<p class="note">This is the Mac app. The Windows app is still being built.</p>`, 'div')}${only('linux', `<pre class="terminal"><code>${terminal.replace(/^\$ .*$/gm, line => `<b>${line}</b>`)}</code></pre>`, 'div')}</div>`
+
+const terminal = {
+  overview: `$ fernback backup
+Backed up all 1284 files, 48213 new bytes. Snapshot d26370c8
+
+$ fernback prove
+50 restored and identical, 0 restored but changed on disk since
+
+$ fernback search garden
+d26370c8          5120 B  modified 2026-12-30 13:09:12  /home/ana/Documents/Garden plan.txt
+91be04fa         48733 B  modified 2026-11-06 12:33:40  /home/ana/Pictures/Garden.jpg  (deleted)`,
+  browse: `$ fernback history "Garden plan.txt"
+d26370c8  5120 B  modified 2026-12-30 13:09  current
+db366bbb  4096 B  modified 2026-12-28 15:33  older
+5fd61c02  2048 B  modified 2026-09-21 17:33  older
+
+$ fernback restore "Garden plan.txt" \\
+    --snapshot db366bbb --to ~/Restored
+Restored to /home/ana/Restored/Garden plan.txt`,
 }
 
 function home() {
@@ -71,15 +123,16 @@ function home() {
   const body = `
 <section class="hero wrap">
 <h1>Everything grows back.</h1>
-<p class="lead">Fernback saves your files every hour, and lets you go back to any version. It’s an open source backup app, made to feel at home on Mac and Windows.</p>
+<p class="lead">Fernback saves your files every hour, and lets you go back to any version. ${each({ mac: 'It’s an open source backup app, made to feel at home on your Mac.', windows: 'It’s an open source backup app, made to feel at home on Windows.', linux: 'It’s open source and works in your terminal. A desktop app is planned.' })}</p>
 <p class="actions">${buttons}</p>
 <p class="note">${notice}</p>
-<div class="stage"><svg class="plant" viewBox="0 0 520 640" aria-hidden="true">${plant.map(p => frond({ ...p, ...leaf })).join('')}</svg>${shot('overview', 'Fernback’s main window, showing the last backup, the next one, and the space left on the drive')}</div>
+${switcher}
+<div class="stage"><svg class="plant" viewBox="0 0 520 640" aria-hidden="true">${plant.map(p => frond({ ...p, ...leaf })).join('')}</svg>${shot('overview', 'Fernback’s main window, showing the last backup, the next one, and the space left on the drive', terminal.overview)}</div>
 </section>
 
 <section class="wrap split">
 <div><h2>Go back to any hour.</h2><p>Pick a moment and browse your folders the way they were. Search finds files you deleted, too. Restoring never overwrites anything: you get a copy beside what’s there.</p><p><a href="${link('/docs/restore/')}">How restoring works</a></p></div>
-${shot('browse', 'Browsing a folder as it was on an earlier day')}
+${shot('browse', 'Browsing a folder as it was on an earlier day', terminal.browse)}
 </section>
 
 <section class="wrap">
@@ -104,11 +157,11 @@ ${shot('browse', 'Browsing a folder as it was on an earlier day')}
 }
 
 function download() {
-  const row = (name, needs, url, format) => `<li><div><h2>${name}</h2><p>${needs}</p></div>${url ? `<a class="button" href="${url}">Download ${format}</a>` : '<span class="soon">Not released yet</span>'}</li>`
+  const row = (os, needs, url, format) => `<li class="for-${os}"><div><h2>${systems[os]}</h2><p>${needs}</p></div>${url ? `<a class="button" href="${url}">Download ${format}</a>` : '<span class="soon">Not released yet</span>'}</li>`
   const body = `<div class="wrap narrow"><h1>Download Fernback</h1>
 <p class="lead">${release.version ? `Version ${release.version}.` : `Fernback is still being built, so there’s nothing to install yet. <a href="${repo}">Watch the project on GitHub</a> to hear about the first release.`}</p>
-<ul class="downloads">${row('Mac', 'Apple silicon and Intel', release.mac, '.dmg')}${row('Windows', 'Windows 10 and 11', release.windows, '.msi')}${row('Linux', 'After the Mac and Windows apps', null)}</ul>
-<h2>Try the command line</h2><p>The part that makes backups already works in a terminal on Mac. It’s a prototype, so don’t use it as your only backup. <a href="${link('/docs/command-line/')}">Build it from source</a>.</p>
+<ul class="downloads">${row('mac', 'Apple silicon and Intel', release.mac, '.dmg')}${row('windows', 'Windows 10 and 11', release.windows, '.msi')}${row('linux', 'A desktop app comes after Mac and Windows', null)}</ul>
+<h2>Try the command line</h2><p>The part that makes backups already works in a terminal${each({ mac: ' on your Mac', windows: ', on Mac and Linux for now', linux: ' on Linux' })}. It’s a prototype, so don’t use it as your only backup. <a href="${link('/docs/command-line/')}">Build it from source</a>.</p>
 </div>`
   page({ path: '/download/', title: 'Download Fernback', description: 'Get Fernback for Mac and Windows.', body })
 }
@@ -150,7 +203,7 @@ function docs() {
     }).join('')}</ul>`).join('')
     const step = (d, word) => d ? `<a href="${link(d.path)}"><small>${word}</small>${d.title}</a>` : '<span></span>'
     const body = `<div class="wrap docs">
-<details class="side" open><summary>All pages</summary><nav aria-label="Docs">${side}</nav></details>
+<details class="side" open><summary>All pages</summary><nav aria-label="Docs">${switcher}${side}</nav></details>
 <article>${html}<div class="steps">${step(all[i - 1], 'Previous')}${step(all[i + 1], 'Next')}</div><p class="note"><a href="${repo}/edit/main/website/docs/${doc.name}.md">Edit this page</a></p></article>
 ${heads.length > 1 ? `<nav class="toc" aria-label="On this page"><h2>On this page</h2><ul>${heads.map(([id, t]) => `<li><a href="#${id}">${t}</a></li>`).join('')}</ul></nav>` : ''}
 </div><script>if(matchMedia('(max-width: 900px)').matches)document.querySelector('.side').open=false</script>`

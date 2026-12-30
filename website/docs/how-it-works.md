@@ -4,9 +4,23 @@ A small program, called the agent, runs in the background. The app only shows yo
 
 ## Every hour
 
-The agent saves what changed since the last backup. On battery it waits three hours instead, and below 20% it stops until you plug in. If your computer was asleep, it catches up when it wakes.
+The agent saves what changed since the last backup. <span class="only-mac">On battery it waits three hours instead, and below 20% it stops until you plug in. </span>If your computer was asleep, it catches up when it wakes.
+
+<div class="only-mac">
 
 Hourly backups rely on macOS to say which files changed. Once a day, the agent scans everything, to catch anything that was missed.
+
+</div>
+<div class="only-windows">
+
+On Windows, the agent looks at every file each time to see what changed. Asking Windows what changed, which is quicker, is planned.
+
+</div>
+<div class="only-linux">
+
+On Linux, the agent looks at every file each time to see what changed.
+
+</div>
 
 ## Every day
 

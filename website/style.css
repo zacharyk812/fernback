@@ -46,8 +46,19 @@ img { max-width: 100%; height: auto; display: block }
 .note { color: var(--soft); font-size: 15px; margin-top: 14px }
 .stage { position: relative; margin-top: clamp(80px, 12vw, 150px) }
 .plant { position: absolute; width: min(42%, 420px); right: 1%; bottom: calc(100% - 200px); overflow: visible }
-.shot { display: block; position: relative }
+.shot { position: relative; text-align: left }
 .shot img { width: 100% }
+.shot .note { text-align: center }
+.terminal { font-size: 15px; padding: 24px 26px; border: 1px solid var(--line); border-radius: 14px; margin: 0 }
+.terminal b { color: var(--fern) }
+
+[data-os="mac"] :is(.only-windows, .only-linux), [data-os="windows"] :is(.only-mac, .only-linux), [data-os="linux"] :is(.only-mac, .only-windows) { display: none }
+.switch { display: inline-flex; gap: 2px; margin-top: 28px; padding: 3px; background: var(--panel); border-radius: 11px }
+.switch button { font: inherit; font-size: 15px; color: var(--soft); background: none; border: 0; border-radius: 8px; padding: 6px 14px; cursor: pointer }
+.switch button:hover { color: var(--ink) }
+.switch [aria-pressed="true"] { color: var(--ink); background: var(--bg); font-weight: 600 }
+.side .switch { margin: 0 0 24px }
+.side .switch button { padding: 5px 10px }
 
 .home section { padding-block: clamp(56px, 8vw, 104px) }
 .home .hero { padding-bottom: 24px }
@@ -64,8 +75,9 @@ img { max-width: 100%; height: auto; display: block }
 .home .facts p { margin-top: 10px; color: var(--soft) }
 .end { text-align: center }
 
-.downloads { list-style: none; margin: 40px 0 64px; border-top: 1px solid var(--line) }
+.downloads { display: flex; flex-direction: column; list-style: none; margin: 40px 0 64px; border-top: 1px solid var(--line) }
 .downloads li { display: flex; justify-content: space-between; align-items: center; gap: 20px; padding: 22px 0; border-bottom: 1px solid var(--line) }
+[data-os="windows"] .for-windows, [data-os="linux"] .for-linux { order: -1 }
 .downloads p, .soon { color: var(--soft) }
 .narrow { padding-block: clamp(40px, 6vw, 80px) }
 .narrow h1 { font-size: clamp(38px, 6vw, 60px); letter-spacing: -.04em }

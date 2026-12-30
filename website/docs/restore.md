@@ -16,4 +16,4 @@ You can browse and restore while a backup is running.
 
 ## What comes back
 
-File contents, dates, and ordinary permissions. On Mac, a few extras don't come back yet: access control lists, hidden flags, and creation dates.
+File contents, dates, and ordinary permissions. <span class="only-mac">On a Mac, a few extras don't come back yet: access control lists, hidden flags, and creation dates.</span>
