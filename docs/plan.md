@@ -45,6 +45,8 @@ Measured on an M1 Pro with internal storage and generated files.
 - **Scan everything daily, and only save changes in between.** Real home folders rarely have an hour with no changes, so skipping quiet hours isn't enough.
 - **Clean up in chains.** A small backup needs every snapshot back to its full one. Cleanup must remove the newest small ones first, or a whole chain at once.
 - **Cleanup must keep the last copy of a file that has become unreadable,** since newer snapshots don't have it.
+- **Count days that have backups, not age.** Otherwise a wrong clock, or months with the computer off, could make every backup look old enough to delete.
+- **Delete nothing while a restore test is failing.** Old backups may be the only good ones.
 
 ## Rules
 

@@ -1,0 +1,334 @@
+//! The background agent: decides when to work, does one job at a time, and records how it went.
+
+use crate::app::{App, BackupKind, Busy, Failure, lock, write_json};
+use crate::engine::Engine;
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+const MINUTE: u64 = 60;
+const HOUR: u64 = 60 * MINUTE;
+const DAY: u64 = 24 * HOUR;
+const BACKUP_EVERY: u64 = HOUR;
+const BACKUP_EVERY_ON_BATTERY: u64 = 3 * HOUR;
+const PROVE_EVERY: u64 = DAY;
+const CLEAN_EVERY: u64 = DAY;
+/// Freeing space rewrites files on the backup drive, so do it less often.
+const PRUNE_EVERY: u64 = 7 * DAY;
+const PROVE_FILES: usize = 50;
+const RETRY_AFTER: [u64; 3] = [5 * MINUTE, 15 * MINUTE, HOUR];
+/// Tell the user after this long without a backup, whatever the reason.
+const STALE_AFTER: u64 = 3 * DAY;
+/// Short enough to notice a drive being plugged in, or the computer waking.
+pub const TICK: Duration = Duration::from_secs(30);
+const LOW_BATTERY: u32 = 20;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    #[default]
+    Idle,
+    BackingUp,
+    Proving,
+    CleaningUp,
+    WaitingForDrive,
+    WaitingForPower,
+    WaitingToRetry,
+}
+
+/// Saved for the command line and the apps to show. Times are seconds since 1970.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Status {
+    pub phase: Phase,
+    /// When the agent first ran, so a backup that never works still counts as overdue.
+    pub first_run: Option<u64>,
+    /// When the last good backup started. "Nothing changed" counts.
+    pub last_backup: Option<u64>,
+    pub last_attempt: Option<u64>,
+    /// Failures since the last good backup.
+    pub failures: usize,
+    pub error: Option<String>,
+    /// Files missing from the backup because they can't be read.
+    pub unreadable: Vec<String>,
+    pub warnings: Vec<String>,
+    pub last_proof: Option<u64>,
+    pub proven_files: usize,
+    /// Empty if the last proof passed. Tested again each time, until they pass.
+    pub proof_failures: Vec<Failure>,
+    pub last_cleanup: Option<u64>,
+    pub last_prune: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Power {
+    PluggedIn,
+    Battery,
+    LowBattery,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Conditions {
+    pub now: u64,
+    /// The backup drive is plugged in and holds our backup.
+    pub connected: bool,
+    /// Asked only when a backup is due, since asking starts a program.
+    pub power: fn() -> Power,
+}
+
+/// True if it never happened, was long enough ago, or is in the future because the clock moved.
+fn is_due(last: Option<u64>, every: u64, now: u64) -> bool {
+    last.is_none_or(|last| last > now || now - last >= every)
+}
+
+/// Why not to back up now, or `None` to go ahead.
+pub fn wait_reason(status: &Status, on: Conditions) -> Option<Phase> {
+    let retry_after = RETRY_AFTER[status.failures.saturating_sub(1).min(RETRY_AFTER.len() - 1)];
+    if !is_due(status.last_backup, BACKUP_EVERY, on.now) {
+        return Some(Phase::Idle);
+    } else if !on.connected {
+        return Some(Phase::WaitingForDrive);
+    } else if status.failures > 0 && !is_due(status.last_attempt, retry_after, on.now) {
+        return Some(Phase::WaitingToRetry);
+    }
+    match (on.power)() {
+        Power::LowBattery => Some(Phase::WaitingForPower),
+        Power::Battery if !is_due(status.last_backup, BACKUP_EVERY_ON_BATTERY, on.now) => Some(Phase::Idle),
+        _ => None,
+    }
+}
+
+/// Problems worth interrupting the user for.
+pub fn problems(status: &Status, now: u64) -> Vec<String> {
+    let mut all = Vec::new();
+    if !status.proof_failures.is_empty() {
+        all.push(format!("{} files failed their restore test", status.proof_failures.len()));
+    }
+    if let Some(since) = status.last_backup.or(status.first_run)
+        && now.saturating_sub(since) >= STALE_AFTER
+    {
+        all.push(format!("No backup for {} days", (now - since) / DAY));
+    } else if status.failures >= RETRY_AFTER.len() {
+        all.push("The last few backups failed".into());
+    }
+    if !status.unreadable.is_empty() {
+        all.push(format!("{} files or folders can't be read, so they aren't backed up", status.unreadable.len()));
+    }
+    all
+}
+
+fn status_file(home: &Path) -> PathBuf {
+    home.join("status.json")
+}
+
+/// The last saved status, or an empty one if there is none.
+pub fn load_status(home: &Path) -> Status {
+    fs::read(status_file(home)).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()
+}
+
+/// True while an agent is running for this folder.
+pub fn is_running(home: &Path) -> bool {
+    fs::File::open(home.join("agent.lock")).is_ok_and(|file| file.try_lock_shared().is_err())
+}
+
+pub struct Service<E: Engine, F: Fn() -> Result<App<E>>> {
+    home: PathBuf,
+    /// The app is opened for each job, so the command line can be used in between.
+    open: F,
+    status: Status,
+    _lock: fs::File,
+}
+
+impl<E: Engine, F: Fn() -> Result<App<E>>> Service<E, F> {
+    pub fn new(home: &Path, open: F) -> Result<Self> {
+        let lock = lock(&home.join("agent.lock")).context("the background agent is already running")?;
+        Ok(Self { home: home.to_owned(), open, status: load_status(home), _lock: lock })
+    }
+
+    pub fn status(&self) -> &Status {
+        &self.status
+    }
+
+    fn save(&mut self, change: impl FnOnce(&mut Status)) -> Result<()> {
+        let before = self.status.clone();
+        change(&mut self.status);
+        if self.status == before {
+            return Ok(());
+        }
+        write_json(&status_file(&self.home), &self.status)
+    }
+
+    /// Does whatever is due now. An error means the status could not be saved.
+    pub fn step(&mut self, on: Conditions) -> Result<()> {
+        self.save(|s| s.first_run = s.first_run.or(Some(on.now)))?;
+        if let Some(phase) = wait_reason(&self.status, on) {
+            return self.save(|s| {
+                s.phase = phase;
+                if phase == Phase::WaitingForDrive {
+                    // Unplugging isn't a failure. Try again as soon as it's back.
+                    s.failures = 0;
+                    s.error = None;
+                }
+            });
+        }
+        let mut app = match (self.open)() {
+            Ok(app) => app,
+            // Someone is using the command line. Try again at the next tick.
+            Err(error) if error.is::<Busy>() => return Ok(()),
+            Err(error) => return self.failed(on, error),
+        };
+        self.save(|s| s.phase = Phase::BackingUp)?;
+        let report = match app.backup(false) {
+            Ok(report) => report,
+            Err(error) => return self.failed(on, error),
+        };
+        let mut warnings = app.take_warnings();
+        self.save(|s| {
+            s.last_backup = Some(on.now);
+            s.last_attempt = Some(on.now);
+            s.failures = 0;
+            s.error = None;
+            s.unreadable = report.unreadable;
+        })?;
+        if is_due(self.status.last_proof, PROVE_EVERY, on.now) || !self.status.proof_failures.is_empty() {
+            self.save(|s| s.phase = Phase::Proving)?;
+            let again: Vec<_> = self.status.proof_failures.iter().map(|f| f.path.clone()).collect();
+            let proof = app.prove(PROVE_FILES, &again).and_then(|proof| {
+                if !proof.failed.is_empty() {
+                    // If the drive was just unplugged, that isn't the backup's fault, and this fails too.
+                    app.sync()?;
+                }
+                Ok(proof)
+            });
+            match proof {
+                Ok(proof) => self.save(|s| {
+                    s.last_proof = Some(on.now);
+                    s.proven_files = proof.matched + proof.restored;
+                    s.proof_failures = proof.failed;
+                })?,
+                Err(error) => warnings.push(format!("The restore test could not run: {error:#}")),
+            }
+        }
+        // Old backups may be all that's left if new ones can't be restored, so only delete after a good test.
+        let is_proven = self.status.last_proof.is_some() && self.status.proof_failures.is_empty();
+        if is_proven && is_due(self.status.last_cleanup, CLEAN_EVERY, on.now) {
+            self.save(|s| s.phase = Phase::CleaningUp)?;
+            match app.cleanup(false) {
+                Ok(_) => self.save(|s| s.last_cleanup = Some(on.now))?,
+                Err(error) => warnings.push(format!("Old backups could not be cleaned up: {error:#}")),
+            }
+            if is_due(self.status.last_prune, PRUNE_EVERY, on.now) {
+                match app.free_space() {
+                    Ok(()) => self.save(|s| s.last_prune = Some(on.now))?,
+                    Err(error) => warnings.push(format!("Space could not be freed: {error:#}")),
+                }
+            }
+            warnings.extend(app.take_warnings());
+        }
+        // Keep earlier warnings through quiet hours, so they aren't gone before anyone looks.
+        let is_quiet = report.kind == BackupKind::Nothing && warnings.is_empty();
+        self.save(|s| {
+            s.phase = Phase::Idle;
+            if !is_quiet {
+                s.warnings = warnings;
+            }
+        })
+    }
+
+    fn failed(&mut self, on: Conditions, error: anyhow::Error) -> Result<()> {
+        self.save(|s| {
+            s.phase = Phase::WaitingToRetry;
+            s.last_attempt = Some(on.now);
+            s.failures += 1;
+            s.error = Some(format!("{error:#}"));
+        })
+    }
+}
+
+/// Reads the output of `pmset -g batt`.
+fn parse_power(pmset: &str) -> Power {
+    if !pmset.contains("'Battery Power'") {
+        return Power::PluggedIn;
+    }
+    let before = pmset.split_once('%').map_or("", |(before, _)| before);
+    let level = before.rsplit(|c: char| !c.is_ascii_digit()).next().and_then(|digits| digits.parse::<u32>().ok());
+    if level.is_some_and(|level| level < LOW_BATTERY) { Power::LowBattery } else { Power::Battery }
+}
+
+/// Mac only for now. Elsewhere this says it's plugged in.
+pub fn power() -> Power {
+    if !cfg!(target_os = "macos") {
+        return Power::PluggedIn;
+    }
+    let output = std::process::Command::new("/usr/bin/pmset").args(["-g", "batt"]).output();
+    output.map_or(Power::PluggedIn, |out| parse_power(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// True if the drive is plugged in and really holds the backup.
+pub fn is_connected(repo: &Path) -> bool {
+    repo.join("config").is_file()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const READY: Conditions = Conditions { now: 100 * DAY, connected: true, power: || Power::PluggedIn };
+
+    #[test]
+    fn backs_up_hourly_and_catches_up_after_sleep() {
+        let status = |ago| Status { last_backup: Some(READY.now - ago), ..Status::default() };
+        assert_eq!(wait_reason(&Status::default(), READY), None);
+        assert_eq!(wait_reason(&status(59 * MINUTE), READY), Some(Phase::Idle));
+        assert_eq!(wait_reason(&status(HOUR), READY), None);
+        assert_eq!(wait_reason(&status(9 * DAY), READY), None);
+        // The clock moved back.
+        let ahead = Status { last_backup: Some(READY.now + DAY), ..Status::default() };
+        assert_eq!(wait_reason(&ahead, READY), None);
+    }
+
+    #[test]
+    fn waits_for_the_drive_and_power_only_when_due() {
+        let away = Conditions { connected: false, ..READY };
+        let low = Conditions { power: || Power::LowBattery, ..READY };
+        assert_eq!(wait_reason(&Status::default(), away), Some(Phase::WaitingForDrive));
+        assert_eq!(wait_reason(&Status::default(), low), Some(Phase::WaitingForPower));
+        let fresh = Status { last_backup: Some(READY.now), ..Status::default() };
+        assert_eq!(wait_reason(&fresh, away), Some(Phase::Idle));
+        let battery = Conditions { power: || Power::Battery, ..READY };
+        let ago = |hours| Status { last_backup: Some(READY.now - hours * HOUR), ..Status::default() };
+        assert_eq!(wait_reason(&ago(2), battery), Some(Phase::Idle));
+        assert_eq!(wait_reason(&ago(3), battery), None);
+    }
+
+    #[test]
+    fn retries_less_often_each_time() {
+        for (failures, wait) in [(1, 5 * MINUTE), (2, 15 * MINUTE), (3, HOUR), (50, HOUR)] {
+            let status = |ago| Status { failures, last_attempt: Some(READY.now - ago), ..Status::default() };
+            assert_eq!(wait_reason(&status(wait - 1), READY), Some(Phase::WaitingToRetry));
+            assert_eq!(wait_reason(&status(wait), READY), None);
+        }
+    }
+
+    #[test]
+    fn speaks_up_when_backups_stop_for_any_reason() {
+        let quiet = Status { first_run: Some(0), last_backup: Some(10 * DAY), ..Status::default() };
+        assert!(problems(&quiet, 12 * DAY).is_empty());
+        assert_eq!(problems(&quiet, 13 * DAY), ["No backup for 3 days"]);
+        let never = Status { first_run: Some(0), ..Status::default() };
+        assert_eq!(problems(&never, 4 * DAY), ["No backup for 4 days"]);
+    }
+
+    #[test]
+    fn reads_the_battery_level() {
+        let battery = |source, level| {
+            format!("Now drawing from '{source}'\n -InternalBattery-0 (id=123)\t{level}%; discharging; 1:02")
+        };
+        assert_eq!(parse_power(&battery("Battery Power", 9)), Power::LowBattery);
+        assert_eq!(parse_power(&battery("Battery Power", 100)), Power::Battery);
+        assert_eq!(parse_power(&battery("AC Power", 9)), Power::PluggedIn);
+        assert_eq!(parse_power("Now drawing from 'AC Power'\n"), Power::PluggedIn);
+    }
+}

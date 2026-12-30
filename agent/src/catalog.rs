@@ -127,6 +127,8 @@ fn entry_sql(at: &str) -> String {
     )
 }
 
+const NEWEST: &str = "v.id = (SELECT id FROM versions WHERE path_id = p.id ORDER BY first DESC LIMIT 1)";
+
 const BELOW: &str = "WITH RECURSIVE below(id) AS (
     SELECT id FROM paths WHERE path = ?1 UNION ALL SELECT p.id FROM paths p JOIN below ON p.parent = below.id)";
 
@@ -414,7 +416,6 @@ impl Catalog {
 
     /// The newest version of each path whose name contains `text`, including deleted files.
     pub fn search(&self, text: &str, limit: usize) -> Result<Vec<Entry>> {
-        const NEWEST: &str = "v.id = (SELECT id FROM versions WHERE path_id = p.id ORDER BY first DESC LIMIT 1)";
         if text.chars().count() >= 3 {
             let phrase = format!("\"{}\"", text.replace('"', "\"\""));
             self.entries(
@@ -430,6 +431,12 @@ impl Catalog {
                 params![text, limit as i64],
             )
         }
+    }
+
+    /// Snapshots holding the newest version of a path, and of everything ever seen below it.
+    pub fn newest_sources(&self, path: &str) -> Result<HashSet<String>> {
+        let tail = format!("WHERE p.id IN ({BELOW} SELECT id FROM below) AND {NEWEST}");
+        Ok(self.entries(LATEST, &tail, [path])?.into_iter().map(|e| e.source).collect())
     }
 
     /// The most recently modified files in the latest snapshot.

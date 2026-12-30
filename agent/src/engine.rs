@@ -13,6 +13,10 @@ const BASE_TAG: &str = "fernback-base:";
 const CHANGES_TAG: &str = "fernback-changes:";
 /// Most arguments of one kind to pass to a single restic call.
 const ARG_CHUNK: usize = 200;
+/// Most data to rewrite at once when freeing space, so backups aren't held up for hours.
+const MAX_REPACK: &str = "20G";
+/// Restic's exit code when another restic, running or crashed, has locked the backup.
+const LOCKED: i32 = 11;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -91,8 +95,10 @@ pub trait Engine {
     /// The given folders and their direct children.
     fn list_dirs(&self, snapshot: &str, dirs: &[String], each: &mut dyn FnMut(Node) -> Result<()>) -> Result<()>;
     fn diff(&self, from: &str, to: &str) -> Result<Vec<Diff>>;
-    /// Removes a snapshot that turned out to be wrong.
-    fn discard(&self, snapshot: &str) -> Result<()>;
+    /// Removes snapshots. Their space stays in use until `prune`.
+    fn forget(&self, snapshots: &[String]) -> Result<()>;
+    /// Frees the space that no snapshot needs.
+    fn prune(&self) -> Result<()>;
     /// The contents of one small file.
     fn read(&self, snapshot: &str, path: &str) -> Result<Vec<u8>>;
     /// Restores `names`, which are paths relative to the folder `dir`, into `target`.
@@ -175,6 +181,16 @@ pub fn escape_pattern(name: &str) -> String {
     out
 }
 
+/// Restic can print pages of errors. This picks the one that made it stop.
+fn summarize(errors: &str) -> String {
+    if errors.contains("no space left on device") || errors.contains("not enough space on the disk") {
+        return "the backup drive is full".into();
+    }
+    let fatal = errors.lines().rev().find(|line| message_type(line).as_deref() == Some("exit_error"));
+    let json: serde_json::Value = fatal.and_then(|line| serde_json::from_str(line).ok()).unwrap_or_default();
+    json["message"].as_str().map_or(errors.trim(), |message| message.trim_start_matches("Fatal: ")).to_owned()
+}
+
 fn message_type(line: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(line).ok()?;
     Some(value.get("message_type")?.as_str()?.to_owned())
@@ -200,6 +216,18 @@ impl Restic {
 
     /// Runs restic, handing over stdout line by line. Returns the exit code and stderr.
     fn run(&self, mut cmd: Command, each: &mut dyn FnMut(&str) -> Result<()>) -> Result<(i32, String)> {
+        let result = self.run_once(&mut cmd, each)?;
+        if result.0 != LOCKED {
+            return Ok(result);
+        }
+        // This removes only locks left behind by a crash, never those still in use.
+        let mut unlock = self.command();
+        unlock.arg("unlock");
+        self.run_once(&mut unlock, &mut |_| Ok(()))?;
+        self.run_once(&mut cmd, each)
+    }
+
+    fn run_once(&self, cmd: &mut Command, each: &mut dyn FnMut(&str) -> Result<()>) -> Result<(i32, String)> {
         let mut child = cmd
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -228,7 +256,7 @@ impl Restic {
     fn run_ok(&self, what: &str, cmd: Command, each: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
         let (code, errors) = self.run(cmd, each)?;
         if code != 0 {
-            bail!("{what} failed (restic exit {code}): {}", errors.trim());
+            bail!("{what} failed: {}", summarize(&errors));
         }
         Ok(())
     }
@@ -288,7 +316,7 @@ impl Engine for Restic {
         })?;
         // Exit code 3 means a snapshot was made, but some files could not be read.
         let Some(summary) = summary.filter(|_| code == 0 || code == 3) else {
-            bail!("backup failed (restic exit {code}): {}", errors.trim());
+            bail!("backup failed: {}", summarize(&errors));
         };
         let mut errors: Vec<_> = errors.lines().filter_map(read_error).collect();
         if code == 3 && errors.is_empty() {
@@ -379,10 +407,19 @@ impl Engine for Restic {
         Ok(out)
     }
 
-    fn discard(&self, snapshot: &str) -> Result<()> {
+    fn forget(&self, snapshots: &[String]) -> Result<()> {
+        for chunk in snapshots.chunks(ARG_CHUNK) {
+            let mut cmd = self.command();
+            cmd.args(["forget", "--"]).args(chunk);
+            self.run_ok("removing snapshots", cmd, &mut |_| Ok(()))?;
+        }
+        Ok(())
+    }
+
+    fn prune(&self) -> Result<()> {
         let mut cmd = self.command();
-        cmd.args(["forget", "--", snapshot]);
-        self.run_ok("removing a snapshot", cmd, &mut |_| Ok(()))
+        cmd.args(["prune", "--max-unused", "10%", "--max-repack-size", MAX_REPACK]);
+        self.run_ok("freeing space", cmd, &mut |_| Ok(()))
     }
 
     fn read(&self, snapshot: &str, path: &str) -> Result<Vec<u8>> {
@@ -417,6 +454,14 @@ mod tests {
     fn escapes_pattern_characters() {
         assert_eq!(escape_pattern("a[1]*?.txt"), "a[[]1][*][?].txt");
         assert_eq!(escape_pattern("plain name.txt"), "plain name.txt");
+    }
+
+    #[test]
+    fn shortens_errors() {
+        let fatal = r#"{"message_type":"exit_error","code":1,"message":"Fatal: wrong password"}"#;
+        assert_eq!(summarize(&format!("noise\n{fatal}\n")), "wrong password");
+        assert_eq!(summarize("plain text\n"), "plain text");
+        assert_eq!(summarize("write x: no space left on device"), "the backup drive is full");
     }
 
     #[test]
