@@ -131,6 +131,19 @@ struct SocketClientTests {
         }
     }
 
+    @Test func asksAgainWhileTheAgentIsBusy() async throws {
+        let calls = Mutex(0)
+        let server = try FakeServer { _, _, _ in
+            calls.withLock { $0 += 1; return $0 } < 3
+                ? [#"{"jsonrpc":"2.0","id":1,"error":{"code":-32001,"message":"Not ready."}}"#] : result("[]")
+        }
+        defer { server.stop() }
+        let client = SocketClient(home: server.home)
+        var waits = 0
+        let snapshots = try await whenReady(retryAfter: .milliseconds(5)) { waits += 1 } _: { try await client.snapshots() }
+        #expect(snapshots.isEmpty && waits == 2)
+    }
+
     @Test func rejectsNonsense() async throws {
         let server = try FakeServer { _, _, _ in ["what?"] }
         defer { server.stop() }

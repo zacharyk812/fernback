@@ -12,7 +12,7 @@ scripts/build-app.sh debug
 open build/Fernback.app --args --demo
 ```
 
-Nothing is backed up in the demo. `--demo=problems`, `working`, `unplugged`, `new`, and `stopped` show other situations.
+Nothing is backed up in the demo. `--demo=problems`, `working`, `unplugged`, `preparing`, `new`, and `stopped` show other situations.
 
 ## Try it with a real agent
 

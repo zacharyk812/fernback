@@ -5,7 +5,7 @@ import ImageIO
 /// A pretend agent with sample data, for trying the app without backing anything up.
 public actor DemoClient: AgentClient {
     public enum Scenario: String, CaseIterable, Sendable {
-        case healthy, working, problems, unplugged, new, stopped
+        case healthy, working, problems, unplugged, preparing, new, stopped
     }
 
     private let scenario: Scenario
@@ -58,7 +58,9 @@ public actor DemoClient: AgentClient {
     public func backUpNow() async throws {
         guard !status.phase.isWorking else { throw Self.busy }
         guard status.isConnected else {
-            throw AgentError.refused(code: -32000, message: "The backup drive isn’t connected.")
+            status.phase = .waitingForDrive
+            publish()
+            return
         }
         Task { await self.work() }
     }
@@ -68,10 +70,14 @@ public actor DemoClient: AgentClient {
         Task { await self.prove() }
     }
 
-    public func snapshots() async throws -> [Snapshot] { history.snapshots }
+    public func snapshots() async throws -> [Snapshot] {
+        try checkIsReady()
+        return history.snapshots
+    }
 
     public func list(_ path: String, snapshot: String?) async throws -> [Entry] {
-        try history.list(path, snapshot: snapshot)
+        try checkIsReady()
+        return try history.list(path, snapshot: snapshot)
     }
 
     public func history(of path: String) async throws -> [Entry] { history.history(of: path) }
@@ -79,6 +85,7 @@ public actor DemoClient: AgentClient {
     public func search(_ text: String, limit: Int) async throws -> [Entry] { history.search(text, limit: limit) }
 
     public func restore(_ path: String, snapshot: String?, into folder: URL) async throws -> URL {
+        try checkIsReady()
         let files = try history.files(under: path, snapshot: snapshot)
         guard !files.isEmpty else {
             throw AgentError.refused(code: -32000, message: "That isn’t in this backup.")
@@ -97,6 +104,11 @@ public actor DemoClient: AgentClient {
             }
         }
         return target
+    }
+
+    /// In the "preparing" demo, the timeline is never ready.
+    private func checkIsReady() throws {
+        if scenario == .preparing { throw Self.busy }
     }
 
     private func listen(_ id: UUID, _ updates: AsyncThrowingStream<AgentStatus, any Error>.Continuation) {
@@ -160,7 +172,7 @@ public actor DemoClient: AgentClient {
         status.lastCleanup = now.addingTimeInterval(-9 * 3600)
         switch scenario {
         case .healthy, .new, .stopped: break
-        case .working:
+        case .working, .preparing:
             status.phase = .backingUp
             status.nextBackup = nil
         case .problems:

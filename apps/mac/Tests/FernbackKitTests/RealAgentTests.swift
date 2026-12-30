@@ -58,6 +58,31 @@ struct RealAgentTests {
         try await carriesOn(from: base, repo: repo, files: files)
     }
 
+    @Test func remembersToBackUpOnceTheDriveIsBack() async throws {
+        let base = URL(filePath: "/private/tmp/fernback-\(UUID().uuidString.prefix(8))")
+        let home = base.appending(path: "home"), files = base.appending(path: "files")
+        let repo = base.appending(path: "repo"), away = base.appending(path: "away")
+        for folder in [home, files] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        defer { try? FileManager.default.removeItem(at: base) }
+        try Data("one".utf8).write(to: files.appending(path: "note.txt"))
+        let agent = try start(home: home)
+        defer { agent.terminate(); agent.waitUntilExit() }
+        let client = SocketClient(home: home)
+        _ = try await status(client) { _ in true }
+        _ = try await client.setUp(repo: repo.path, sources: [files.path], password: "test password", useExisting: false)
+        let first = try await status(client) { $0.lastProof != nil && $0.phase == .idle }
+
+        try FileManager.default.moveItem(at: repo, to: away)
+        try await client.backUpNow()
+        let waiting = try await status(client) { $0.phase == .waitingForDrive }
+        #expect(!waiting.isConnected && waiting.lastBackup == first.lastBackup)
+        try FileManager.default.moveItem(at: away, to: repo)
+        let old = try #require(first.lastBackup)
+        _ = try await status(client) { $0.lastBackup.map { $0 > old } == true }
+    }
+
     /// A second computer finds the first one's backup.
     private func carriesOn(from base: URL, repo: URL, files: URL) async throws {
         let home = base.appending(path: "home2")
@@ -73,10 +98,17 @@ struct RealAgentTests {
         #expect(refusal?.isExistingBackup == true)
         await #expect(throws: AgentError.self) { try await setUp("wrong", useExisting: true) }
         #expect(try await setUp("test password", useExisting: true).isSetUp)
-        // The old timeline appears with the first new backup.
-        _ = try await status(client) { $0.lastBackup != nil && $0.phase == .idle }
-        let snapshots = try await client.snapshots()
-        #expect(snapshots.count > 2)
+        // The old timeline appears without waiting for a new backup.
+        // At first, the agent may still say there are no backups.
+        var snapshots: [Snapshot] = []
+        while snapshots.isEmpty {
+            do {
+                snapshots = try await whenReady(retryAfter: .milliseconds(100)) { try await client.snapshots() }
+            } catch AgentError.refused {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        #expect(snapshots.count > 1)
         #expect(try await client.history(of: files.appending(path: "note.txt").path).count == 2)
     }
 

@@ -35,7 +35,7 @@ struct TimelineStrip: View {
         .overlay(alignment: .top) { Divider() }
     }
 
-    private var title: String { browser.snapshot?.time.finderStyle ?? "No backups yet" }
+    private var title: String { browser.snapshot?.time.finderStyle ?? "" }
 }
 
 private struct StripTrack: View {

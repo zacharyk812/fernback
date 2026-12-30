@@ -44,6 +44,26 @@ struct IssueTests {
         #expect(issues.map(\.isProblem) == [true, true, true])
     }
 
+    @Test func explainsAFolderWhoseDriveIsGone() {
+        let empty = "/Volumes/Work: it was replaced by an empty folder. Is its drive connected?"
+        let text = "1 files or folders can't be read, so they aren't backed up"
+        let only = Issue.all(in: status { $0.unreadable = [empty]; $0.problems = [text] })
+        #expect(only[0].action == .backUp && only[0].advice.contains("connect that drive"))
+        let mixed = Issue.all(in: status { $0.unreadable = [empty, "/b: can't be read"]; $0.problems = [text] })
+        #expect(mixed[0].action == .openFullDiskAccess && mixed[0].advice.contains("connect that drive"))
+    }
+
+    @Test func advisesOnOverdueTestsAndWrongClocks() {
+        let issues = Issue.all(in: status {
+            $0.problems = [
+                "No restore test has finished for 4 days",
+                "The last backup is dated in the future. Check this computer's clock",
+            ]
+        })
+        #expect(issues.map(\.action) == [.testRestore, .backUp])
+        #expect(issues[1].advice.contains("date and time"))
+    }
+
     @Test func aMissingDriveIsOnlyANoticeAtFirst() {
         let notice = Issue.all(in: status { $0.isConnected = false })
         #expect(notice.map(\.isProblem) == [false])

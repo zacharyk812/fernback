@@ -11,6 +11,10 @@ struct RestoreBar: View {
                 case .restoring(let names):
                     ProgressView().controlSize(.small)
                     Text("Restoring \(names)…")
+                case .waiting:
+                    ProgressView().controlSize(.small)
+                    Text("Getting your backups ready…")
+                    Button("Cancel") { restorer.dismiss() }
                 case .preparingPreview(let name):
                     ProgressView().controlSize(.small)
                     Text("Getting “\(name)” from the backup…")

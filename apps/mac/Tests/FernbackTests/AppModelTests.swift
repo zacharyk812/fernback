@@ -50,6 +50,91 @@ struct AppModelTests {
     }
 }
 
+/// The demo, with a connection that drops and an agent that isn't ready at first.
+private actor FlakyClient: AgentClient {
+    private let demo = DemoClient()
+    private var connectionsLeft: Int
+    private var busyAnswersLeft: Int
+
+    init(connections: Int = 0, busyAnswers: Int = 0) {
+        connectionsLeft = connections
+        busyAnswersLeft = busyAnswers
+    }
+
+    nonisolated func statusUpdates() -> AsyncThrowingStream<AgentStatus, any Error> {
+        AsyncThrowingStream { updates in
+            Task {
+                if await self.connect() {
+                    var status = AgentStatus()
+                    status.isSetUp = true
+                    updates.yield(status)
+                }
+                updates.finish(throwing: AgentError.notRunning)
+            }
+        }
+    }
+
+    private func connect() -> Bool {
+        connectionsLeft -= 1
+        return connectionsLeft >= 0
+    }
+
+    func snapshots() async throws -> [Snapshot] {
+        busyAnswersLeft -= 1
+        guard busyAnswersLeft < 0 else { throw AgentError.refused(code: -32001, message: "Not ready.") }
+        return try await demo.snapshots()
+    }
+
+    func setUp(repo: String, sources: [String], password: String, useExisting: Bool) async throws -> AgentStatus {
+        throw AgentError.notRunning
+    }
+    func changeSettings(sources: [String], excludes: [String]) async throws -> AgentStatus { throw AgentError.notRunning }
+    func backUpNow() async throws {}
+    func testRestore() async throws {}
+    func list(_ path: String, snapshot: String?) async throws -> [Entry] { try await demo.list(path, snapshot: snapshot) }
+    func history(of path: String) async throws -> [Entry] { try await demo.history(of: path) }
+    func search(_ text: String, limit: Int) async throws -> [Entry] { try await demo.search(text, limit: limit) }
+    func restore(_ path: String, snapshot: String?, into folder: URL) async throws -> URL {
+        try await demo.restore(path, snapshot: snapshot, into: folder)
+    }
+}
+
+struct ConnectionTests {
+    @Test func reconnectsQuietlyThenGivesUp() async throws {
+        let model = AppModel(mode: .demo(.healthy), client: FlakyClient(connections: 3))
+        var states: [AppModel.Connection] = []
+        let run = Task { await model.run() }
+        defer { run.cancel() }
+        for _ in 0..<150 {
+            if states.last != model.connection { states.append(model.connection) }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(states.count == 3)
+        #expect(states.first == .connecting)
+        #expect(states.last == .offline(message: AgentError.notRunning.localizedDescription))
+    }
+
+    @Test func waitsForTheTimeline() async throws {
+        let browser = BrowserModel(client: FlakyClient(busyAnswers: 1))
+        let load = Task { await browser.loadSnapshots() }
+        for _ in 0..<100 where !browser.isPreparing { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(browser.isPreparing && browser.problem == nil)
+        await load.value
+        #expect(!browser.isPreparing && !browser.snapshots.isEmpty)
+    }
+
+    @Test func canBackUpWithoutTheDrive() async throws {
+        let model = AppModel(mode: .demo(.healthy))
+        var status = AgentStatus()
+        status.isSetUp = true
+        model.receive(status)
+        #expect(model.canBackUp && !model.canTest)
+        status.phase = .waitingForDrive
+        model.receive(status)
+        #expect(!model.canBackUp)
+    }
+}
+
 struct SetupModelTests {
     private func setup() async throws -> (AppModel, SetupModel, Task<Void, Never>) {
         let model = AppModel(mode: .demo(.new))

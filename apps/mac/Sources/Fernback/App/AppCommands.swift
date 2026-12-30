@@ -53,7 +53,7 @@ struct AppCommands: Commands {
                 .keyboardShortcut("b", modifiers: [.command, .shift])
                 .disabled(!model.canBackUp)
             Button("Test a Restore") { model.testRestore() }
-                .disabled(!model.canBackUp)
+                .disabled(!model.canTest)
             Divider()
             Button("Earlier Backup") { browser.step(-1) }
                 .keyboardShortcut(.leftArrow, modifiers: [.command, .option])

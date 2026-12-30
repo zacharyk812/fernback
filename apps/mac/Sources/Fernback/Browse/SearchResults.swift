@@ -7,9 +7,11 @@ struct SearchResults: View {
     private var browser: BrowserModel { model.browser }
 
     var body: some View {
-        FileTable(entries: browser.results ?? [], showsFolders: true)
+        FileTable(entries: browser.isPreparing ? [] : browser.results ?? [], showsFolders: true)
             .overlay {
-                if let problem = browser.problem {
+                if browser.isPreparing {
+                    PreparingView()
+                } else if let problem = browser.problem {
                     ContentUnavailableView(
                         "Can’t Search", systemImage: "exclamationmark.triangle", description: Text(problem)
                     )

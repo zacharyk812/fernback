@@ -112,6 +112,7 @@ private struct Screen {
         Screen(name: "overview-unplugged", scenario: .unplugged),
         Screen(name: "browse-strip", prepare: { browse($0) }),
         Screen(name: "browse-dates", layout: .dates, prepare: { browse($0) }),
+        Screen(name: "browse-preparing", scenario: .preparing, prepare: { $0.open(.folder(DemoFile.sources[0])) }),
         Screen(name: "search", prepare: { $0.browser.searchText = "chapter" }),
         Screen(name: "agent-off", scenario: .stopped),
         setup("welcome", .welcome), setup("destination", .destination), setup("folders", .folders),

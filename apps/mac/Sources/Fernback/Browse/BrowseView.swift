@@ -13,13 +13,15 @@ struct BrowseView: View {
             switch layout {
             case .strip:
                 files.safeAreaInset(edge: .bottom, spacing: 0) {
-                    TimelineStrip(browser: browser, now: model.now)
+                    if !browser.snapshots.isEmpty { TimelineStrip(browser: browser, now: model.now) }
                 }
             case .dates:
                 HStack(spacing: 0) {
-                    TimelineDates(browser: browser, now: model.now)
-                        .frame(width: 210)
-                    Divider()
+                    if !browser.snapshots.isEmpty {
+                        TimelineDates(browser: browser, now: model.now)
+                            .frame(width: 210)
+                        Divider()
+                    }
                     files
                 }
             }
@@ -38,7 +40,7 @@ struct BrowseView: View {
 
     private var files: some View {
         VStack(spacing: 0) {
-            FileTable(entries: browser.entries)
+            FileTable(entries: browser.isPreparing ? [] : browser.entries)
                 .overlay { placeholder }
             Divider()
             PathBar(browser: browser)
@@ -52,7 +54,9 @@ struct BrowseView: View {
     }
 
     @ViewBuilder private var placeholder: some View {
-        if let problem = browser.problem {
+        if browser.isPreparing {
+            PreparingView()
+        } else if let problem = browser.problem {
             ContentUnavailableView("Can’t Show This Folder", systemImage: "exclamationmark.triangle", description: Text(problem))
         } else if browser.snapshots.isEmpty {
             ContentUnavailableView {
@@ -65,6 +69,17 @@ struct BrowseView: View {
                 "Nothing Here", systemImage: "folder",
                 description: Text("This folder was empty, or didn’t exist, at this time.")
             )
+        }
+    }
+}
+
+struct PreparingView: View {
+    var body: some View {
+        ContentUnavailableView {
+            ProgressView()
+            Text("Getting Your Backups Ready").bold()
+        } description: {
+            Text("This can take a few minutes the first time.")
         }
     }
 }

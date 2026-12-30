@@ -27,15 +27,11 @@ final class AppModel {
     private(set) var now = Date.now
     var section = Section.overview
     var failure: String?
+    private var offline: Task<Void, Never>?
 
-    init(mode: LaunchOptions.Mode) {
+    init(mode: LaunchOptions.Mode, client given: (any AgentClient)? = nil) {
         self.mode = mode
-        client = switch mode {
-        case .bundled:
-            SocketClient(home: .applicationSupportDirectory.appending(path: "Fernback"))
-        case .development(let home): SocketClient(home: home)
-        case .demo(let scenario): DemoClient(scenario)
-        }
+        client = given ?? Self.client(for: mode)
         service = AgentService(isManaged: mode == .bundled)
         browser = BrowserModel(client: client)
         restorer = Restorer(client: client)
@@ -50,24 +46,58 @@ final class AppModel {
 
     var health: Health? { status.map { Health($0, now: now) } }
 
-    var canBackUp: Bool { status.map { !$0.phase.isWorking && $0.isConnected } ?? false }
+    /// Without the drive, the agent remembers to back up once it's connected.
+    var canBackUp: Bool { status.map { !$0.phase.isWorking && $0.phase != .waitingForDrive } ?? false }
+    var canTest: Bool { status.map { !$0.phase.isWorking && $0.isConnected } ?? false }
 
     func run() async {
         async let clock: Void = keepTime()
         while !Task.isCancelled {
+            var wasOnline = false
+            var message = AgentError.notRunning.localizedDescription
             do {
-                for try await status in client.statusUpdates() { receive(status) }
-                connection = .offline(message: AgentError.notRunning.localizedDescription)
+                for try await status in client.statusUpdates() {
+                    wasOnline = true
+                    receive(status)
+                }
             } catch {
-                connection = .offline(message: error.localizedDescription)
+                message = error.localizedDescription
             }
             service.refresh()
-            try? await Task.sleep(for: .seconds(2))
+            if wasOnline {
+                // The agent hangs up on slow apps, so try again before saying it's gone.
+                goOffline(message, after: .seconds(1))
+                try? await Task.sleep(for: .milliseconds(200))
+            } else {
+                goOffline(message)
+                try? await Task.sleep(for: .seconds(2))
+            }
         }
         await clock
     }
 
+    private static func client(for mode: LaunchOptions.Mode) -> any AgentClient {
+        switch mode {
+        case .bundled: SocketClient(home: .applicationSupportDirectory.appending(path: "Fernback"))
+        case .development(let home): SocketClient(home: home)
+        case .demo(let scenario): DemoClient(scenario)
+        }
+    }
+
+    private func goOffline(_ message: String, after grace: Duration = .zero) {
+        offline?.cancel()
+        guard grace > .zero else {
+            connection = .offline(message: message)
+            return
+        }
+        offline = Task {
+            guard (try? await Task.sleep(for: grace)) != nil else { return }
+            connection = .offline(message: message)
+        }
+    }
+
     func receive(_ status: AgentStatus) {
+        offline?.cancel()
         now = .now
         guard status.apiVersion == 1 else {
             connection = .needsNewerApp

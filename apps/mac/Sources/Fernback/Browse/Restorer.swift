@@ -7,6 +7,8 @@ import Observation
 final class Restorer {
     enum Activity: Equatable {
         case restoring(String)
+        /// The agent is still putting the timeline together. This can be cancelled.
+        case waiting
         case preparingPreview(String)
         case restored(names: String, places: [URL])
     }
@@ -23,6 +25,7 @@ final class Restorer {
 
     private let client: any AgentClient
     private var previewTask: Task<Void, Never>?
+    private var restoreTask: Task<Void, Never>?
 
     init(client: any AgentClient, temporary: TemporaryFolders = TemporaryFolders()) {
         self.client = client
@@ -30,7 +33,7 @@ final class Restorer {
     }
 
     var isRestoring: Bool {
-        if case .restoring = activity { true } else { false }
+        restoreTask != nil
     }
 
     func restore(_ entries: [Entry]) {
@@ -44,13 +47,21 @@ final class Restorer {
         panel.message = "Choose where to put \(Self.names(entries)). Nothing there will be replaced."
         panel.begin { response in
             guard response == .OK, let folder = panel.url else { return }
-            Task { await self.restore(entries, into: { _ in folder }) }
+            self.start(entries, into: { _ in folder })
         }
     }
 
     func restoreToOriginalFolder(_ entries: [Entry]) {
         guard !entries.isEmpty, !isRestoring else { return }
-        Task { await restore(entries, into: { URL(filePath: $0.folder) }) }
+        start(entries, into: { URL(filePath: $0.folder) })
+    }
+
+    private func start(_ entries: [Entry], into folder: @escaping (Entry) -> URL) {
+        guard !isRestoring else { return }
+        restoreTask = Task {
+            await restore(entries, into: folder)
+            restoreTask = nil
+        }
     }
 
     func restore(_ entries: [Entry], into folder: (Entry) -> URL) async {
@@ -65,17 +76,19 @@ final class Restorer {
                             + "Use Restore to choose another place.",
                     ])
                 }
-                places.append(try await client.restore(entry.path, snapshot: entry.snapshot, into: folder))
+                activity = .restoring(Self.names(entries))
+                places.append(try await get(entry, into: folder))
             }
         } catch {
-            failure = error.localizedDescription
+            if !Task.isCancelled { failure = error.localizedDescription }
         }
         activity = places.isEmpty ? nil : .restored(names: Self.names(places.map(\.lastPathComponent)), places: places)
     }
 
     func dismiss() {
-        guard !isRestoring else { return }
+        if case .restoring = activity { return }
         previewTask?.cancel()
+        restoreTask?.cancel()
         activity = nil
     }
 
@@ -94,17 +107,26 @@ final class Restorer {
             } catch {
                 if !Task.isCancelled { failure = error.localizedDescription }
             }
-            if activity == .preparingPreview(entry.name) { activity = nil }
+            if !Task.isCancelled { activity = nil }
         }
     }
 
     func temporaryCopy(of entry: Entry) async throws -> URL {
         let folder = try temporary.make()
         do {
-            return try await client.restore(entry.path, snapshot: entry.snapshot, into: folder)
+            return try await get(entry, into: folder)
         } catch {
             temporary.remove(folder)
             throw error
+        }
+    }
+
+    private func get(_ entry: Entry, into folder: URL) async throws -> URL {
+        defer { if activity == .waiting { activity = nil } }
+        return try await whenReady {
+            activity = .waiting
+        } _: {
+            try await client.restore(entry.path, snapshot: entry.snapshot, into: folder)
         }
     }
 

@@ -23,6 +23,11 @@ public enum AgentError: LocalizedError, Equatable {
     case badReply
     case refused(code: Int, message: String)
 
+    /// The agent is busy, or still putting the timeline together. Worth asking again soon.
+    public var isBusy: Bool {
+        if case .refused(code: -32001, _) = self { true } else { false }
+    }
+
     /// The folder chosen in setup already has a backup.
     public var isExistingBackup: Bool {
         if case .refused(code: -32003, _) = self { true } else { false }
@@ -34,6 +39,22 @@ public enum AgentError: LocalizedError, Equatable {
         case .notResponding: "The background agent isn’t responding."
         case .badReply: "The background agent sent a reply that Fernback doesn’t understand."
         case .refused(_, let message): message
+        }
+    }
+}
+
+/// Asks again every so often while the agent is busy, until it answers or the task is cancelled.
+/// `onWait` runs each time it has to wait.
+public func whenReady<Value>(
+    isolation: isolated (any Actor)? = #isolation, retryAfter pause: Duration = .seconds(2),
+    onWait: () -> Void = {}, _ ask: () async throws -> Value
+) async throws -> Value {
+    while true {
+        do {
+            return try await ask()
+        } catch let error as AgentError where error.isBusy {
+            onWait()
+            try await Task.sleep(for: pause)
         }
     }
 }

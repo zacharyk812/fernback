@@ -66,8 +66,7 @@ private struct BackupWindow: View {
         .searchable(text: $browser.searchText, isPresented: $browser.isSearchFieldActive, prompt: "Search All Backups")
         .quickLookPreview($restorer.previewed)
         .task(id: model.status?.lastBackup) {
-            // The agent has no timeline to read before the first backup.
-            if model.status?.lastBackup != nil { await browser.loadSnapshots() }
+            await browser.loadSnapshots(hasBackups: model.status?.lastBackup != nil)
         }
         .task(id: browser.searchText) { await browser.search() }
         .onChange(of: browser.isSearching) { browser.selection = [] }

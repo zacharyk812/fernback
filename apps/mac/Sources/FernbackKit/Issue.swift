@@ -31,10 +31,32 @@ public struct Issue: Sendable, Equatable, Identifiable {
                 action: .testRestore, isProblem: true
             )
         }
+        if text.contains("restore test") {
+            return Issue(
+                title: text, advice: "Connect your backup drive, then test a restore to check that your backups work.",
+                action: .testRestore, isProblem: true
+            )
+        }
+        if text.contains("dated in the future") {
+            return Issue(
+                title: text, advice: "Correct the date and time in System Settings, then back up again.",
+                action: .backUp, isProblem: true
+            )
+        }
         if text.contains("can't be read"), !status.unreadable.isEmpty {
+            let emptied = status.unreadable.filter { $0.contains("replaced by an empty folder") }
+            if emptied.count == status.unreadable.count {
+                return Issue(
+                    title: text,
+                    advice: "A folder you back up is now empty. If it’s on another drive, connect that drive, then "
+                        + "back up again. Older backups still have its files.",
+                    details: status.unreadable, action: .backUp, isProblem: true
+                )
+            }
             return Issue(
                 title: text,
-                advice: "macOS may be blocking Fernback. Turn on Full Disk Access, then back up again.",
+                advice: "macOS may be blocking Fernback. Turn on Full Disk Access, then back up again."
+                    + (emptied.isEmpty ? "" : " If a folder on another drive is empty, connect that drive."),
                 details: status.unreadable, action: .openFullDiskAccess, isProblem: true
             )
         }

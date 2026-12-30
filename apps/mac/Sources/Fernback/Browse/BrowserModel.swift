@@ -25,6 +25,8 @@ final class BrowserModel {
     private(set) var entries: [Entry] = []
     private(set) var isLoaded = false
     private(set) var problem: String?
+    /// The agent is still putting the timeline together.
+    private(set) var isPreparing = false
     var selection: Set<String> = []
     var sortOrder = [KeyPathComparator(\Entry.name, comparator: .localizedStandard)] {
         didSet { entries.sort(using: sortOrder); results?.sort(using: sortOrder) }
@@ -117,8 +119,16 @@ final class BrowserModel {
 
     var place: Place { Place(folder: folder, snapshotID: snapshotID, latestID: snapshots.last?.id) }
 
-    func loadSnapshots() async {
-        guard let loaded = await load({ try await $0.snapshots() }) else { return }
+    /// Before the first backup, the agent answers with an error. An existing backup from another
+    /// computer may already have a timeline, though, so keep asking.
+    func loadSnapshots(hasBackups: Bool = true) async {
+        var answer = await load { try await $0.snapshots() }
+        while answer == nil, !hasBackups, !Task.isCancelled {
+            problem = nil
+            guard (try? await Task.sleep(for: .seconds(2))) != nil else { return }
+            answer = await load { try await $0.snapshots() }
+        }
+        guard let loaded = answer else { return }
         snapshots = loaded
         // A backup on screen may have been cleaned up.
         if let snapshotID, !loaded.contains(where: { $0.id == snapshotID }) { self.snapshotID = nil }
@@ -130,7 +140,11 @@ final class BrowserModel {
             return
         }
         let snapshotID = snapshotID
-        guard let loaded = await load({ try await $0.list(folder, snapshot: snapshotID) }) else { return }
+        guard let loaded = await load({ try await $0.list(folder, snapshot: snapshotID) }) else {
+            // Never leave another folder's files on screen.
+            if !Task.isCancelled { entries = [] }
+            return
+        }
         entries = loaded.sorted(using: sortOrder)
         isLoaded = true
     }
@@ -156,13 +170,22 @@ final class BrowserModel {
 
     private func load<Value>(_ get: (any AgentClient) async throws -> Value) async -> Value? {
         do {
-            let value = try await get(client)
+            let value = try await whenReady {
+                isPreparing = true
+                problem = nil
+            } _: {
+                try await get(client)
+            }
             // An answer to an old question must not replace a newer one.
             guard !Task.isCancelled else { return nil }
             problem = nil
+            isPreparing = false
             return value
         } catch {
-            if !Task.isCancelled { problem = error.localizedDescription }
+            if !Task.isCancelled {
+                problem = error.localizedDescription
+                isPreparing = false
+            }
             return nil
         }
     }

@@ -54,7 +54,7 @@ struct OverviewView: View {
     private func restoreTest(_ status: AgentStatus) -> some View {
         Section {
             LabeledContent {
-                Button("Test Now") { model.testRestore() }.disabled(!model.canBackUp)
+                Button("Test Now") { model.testRestore() }.disabled(!model.canTest)
             } label: {
                 if let last = status.lastProof {
                     Text("^[\(status.provenFiles) file](inflect: true) restored and checked")
@@ -150,7 +150,7 @@ private struct IssueRow: View {
     @ViewBuilder private var action: some View {
         switch issue.action {
         case .backUp: Button("Try Again") { model.backUpNow() }.disabled(!model.canBackUp)
-        case .testRestore: Button("Test Again") { model.testRestore() }.disabled(!model.canBackUp)
+        case .testRestore: Button("Test Again") { model.testRestore() }.disabled(!model.canTest)
         case .openFullDiskAccess: Button("Open Settings…") { openURL(Links.fullDiskAccess) }
         case nil: EmptyView()
         }
