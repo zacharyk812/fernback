@@ -3,6 +3,7 @@
 use crate::app::{DEFAULT_EXCLUDES, Profile, save_profile, write_json};
 use crate::engine::{Engine, Password, Restic};
 use crate::plan::is_excluded;
+use crate::service::is_connected;
 use anyhow::{Context, Result, bail};
 use std::fs;
 use std::io::Write;
@@ -11,6 +12,18 @@ use std::path::{Path, PathBuf};
 pub fn is_set_up(home: &Path) -> bool {
     home.join("profile.json").exists()
 }
+
+/// The chosen folder already has a backup in it.
+#[derive(Debug)]
+pub struct AlreadyExists;
+
+impl std::fmt::Display for AlreadyExists {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("there is already a backup in this folder")
+    }
+}
+
+impl std::error::Error for AlreadyExists {}
 
 /// The engine for a backup. FERNBACK_PASSWORD wins over the password file.
 pub fn engine(binary: &Path, home: &Path, profile: &Profile) -> Result<Restic> {
@@ -47,18 +60,25 @@ fn check_sources(sources: &[PathBuf], known: &[PathBuf], repo: &Path, excludes: 
     Ok(checked)
 }
 
-/// Creates a backup in `repo`. `home` must exist.
+/// Creates a backup in `repo`, or with `use_existing`, carries on with the one that's there. `home` must exist.
 pub fn set_up(
     binary: &Path,
     home: &Path,
     repo: &Path,
     sources: &[PathBuf],
     password_file: Option<PathBuf>,
+    use_existing: bool,
 ) -> Result<()> {
     if is_set_up(home) {
         bail!("a backup is already set up in {}", home.display());
     }
     let excludes: Vec<_> = DEFAULT_EXCLUDES.iter().map(|s| s.to_string()).collect();
+    // Without this check, two computers could end up mixing their files in one backup.
+    match (is_connected(repo), use_existing) {
+        (true, false) => return Err(AlreadyExists.into()),
+        (false, true) => bail!("there is no backup in {}", repo.display()),
+        _ => {}
+    }
     // Check the sources before creating anything.
     check_sources(sources, &[], repo, &excludes)?;
     fs::create_dir_all(repo).with_context(|| format!("can't create {}", repo.display()))?;
@@ -66,7 +86,13 @@ pub fn set_up(
     let sources = check_sources(sources, &[], &repo, &excludes)?;
     let password_file = password_file.map(|p| p.canonicalize()).transpose().context("can't read the password file")?;
     let profile = Profile { repo, sources, excludes, password_file };
-    engine(binary, home, &profile)?.init()?;
+    let engine = engine(binary, home, &profile)?;
+    if use_existing {
+        // This also checks the password.
+        engine.snapshots()?;
+    } else {
+        engine.init()?;
+    }
     save_profile(home, &profile)
 }
 
@@ -77,6 +103,7 @@ pub fn set_up_with_password(
     repo: &Path,
     sources: &[PathBuf],
     password: &str,
+    use_existing: bool,
 ) -> Result<()> {
     if is_set_up(home) {
         bail!("a backup is already set up in {}", home.display());
@@ -93,7 +120,7 @@ pub fn set_up_with_password(
     private.write_all(password.as_bytes())?;
     private.as_file().sync_all()?;
     private.persist(&file)?;
-    let result = set_up(binary, home, repo, sources, Some(file.clone()));
+    let result = set_up(binary, home, repo, sources, Some(file.clone()), use_existing);
     if result.is_err() {
         fs::remove_file(&file)?;
     }

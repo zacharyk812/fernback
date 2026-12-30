@@ -35,6 +35,10 @@ fernback agent uninstall
 - Once a day, it restores up to 50 random files to test them. A file that fails is tested again each time until it passes
 - Reports a problem after 3 days without a backup, 3 failures in a row, or a failed restore test
 
+## Move to a new computer
+
+`fernback init --existing --repo <folder> ...` carries on with a backup that's already there, with all its old versions. Stop using it on the old computer first, since each backup folder is for one computer only.
+
 ## Cleaning up old backups
 
 The agent does this daily, or run `fernback cleanup` (`--dry-run` only shows what would go). It keeps:
@@ -91,7 +95,6 @@ If anything is uncertain, Fernback falls back to a full backup. **To restore wit
 ## Not done yet
 
 - Apps can't connect to the agent on Windows
-- An existing backup can't be added to a new computer yet. Until then, use restic to restore it there
 - No notifications. Problems only show in `fernback status`
 - Old backups aren't deleted early when the drive is nearly full
 - Unusually large changes, such as ransomware, don't pause cleanup yet

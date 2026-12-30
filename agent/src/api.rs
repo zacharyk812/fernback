@@ -16,6 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const FAILED: i64 = -32000;
 const BUSY: i64 = -32001;
 const NOT_SET_UP: i64 = -32002;
+const ALREADY_EXISTS: i64 = -32003;
 const BAD_JSON: i64 = -32700;
 const BAD_REQUEST: i64 = -32600;
 const NO_METHOD: i64 = -32601;
@@ -152,10 +153,13 @@ fn entries(found: Vec<Entry>) -> Result<Value> {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SetupParams {
     repo: PathBuf,
     sources: Vec<PathBuf>,
     password: String,
+    #[serde(default)]
+    use_existing: bool,
 }
 
 #[derive(Deserialize)]
@@ -282,7 +286,14 @@ impl Hub {
             "status" | "subscribe" => self.status(),
             "setup" => {
                 let p: SetupParams = params(value)?;
-                setup::set_up_with_password(&self.restic, &self.home, &p.repo, &p.sources, &p.password)?;
+                setup::set_up_with_password(
+                    &self.restic,
+                    &self.home,
+                    &p.repo,
+                    &p.sources,
+                    &p.password,
+                    p.use_existing,
+                )?;
                 self.order(|o| o.backup = true);
                 self.status.send();
                 self.status()
@@ -352,6 +363,7 @@ impl Hub {
                 let code = match error.downcast_ref::<Coded>() {
                     Some(coded) => coded.0,
                     None if error.is::<Busy>() => BUSY,
+                    None if error.is::<setup::AlreadyExists>() => ALREADY_EXISTS,
                     None => FAILED,
                 };
                 (fail(id, code, &format!("{error:#}")), false)

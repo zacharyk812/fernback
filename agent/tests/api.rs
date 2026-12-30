@@ -230,3 +230,36 @@ fn only_the_user_can_connect_and_nonsense_is_survived() {
     drop(rude);
     assert_eq!(app.ok("status", Value::Null)["isSetUp"], true);
 }
+
+#[test]
+fn a_new_computer_can_carry_on_with_an_old_backup() {
+    let old = Agent::start();
+    let mut app = old.set_up();
+    let notes = old.path("files/notes.txt");
+    let found = app.ok("history", json!({"path": notes}));
+
+    let new = Agent::start();
+    let mut app = new.connect();
+    fs::write(new.path("files/fresh.txt"), "fresh").unwrap();
+    let repo = old.path("drive/Fernback");
+    let mut params = json!({"repo": repo, "sources": [new.path("files")], "password": "pass word"});
+    assert_eq!(app.error("setup", params.clone()).0, -32003, "took over a backup without asking");
+    params["useExisting"] = json!(true);
+    params["password"] = json!("wrong");
+    assert_eq!(app.error("setup", params.clone()).0, -32000);
+    assert!(!new.path("home/password").exists() && !new.path("home/profile.json").exists());
+    params["password"] = json!("pass word");
+    app.ok("setup", params.clone());
+    new.wait_until("the first backup", |s| s["phase"] == "idle" && !s["lastBackup"].is_null());
+
+    assert_eq!(app.ok("snapshots", Value::Null).as_array().unwrap().len(), 2);
+    let restore = json!({"path": notes, "snapshot": found[0]["snapshot"], "target": new.path("out")});
+    let restored = app.ok("restore", restore)["path"].as_str().unwrap().to_owned();
+    assert_eq!(fs::read_to_string(restored).unwrap(), "one");
+    assert_eq!(app.ok("search", json!({"text": "fresh", "limit": 5}))[0]["isCurrent"], true);
+
+    params["repo"] = json!(new.path("empty"));
+    let other = Agent::start();
+    let (code, message) = other.connect().error("setup", params);
+    assert!(code == -32000 && message.contains("no backup"), "{message}");
+}

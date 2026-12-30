@@ -17,7 +17,7 @@ Ignore fields you don't know. Times are whole seconds since 1970. Sizes are byte
 |---|---|---|
 | `status` | none | `Status` |
 | `subscribe` | none | `Status`, then a `status` notification with a `Status` each time it changes |
-| `setup` | `{repo, sources, password}` | `Status`. Creates the backup in the folder `repo` and starts backing up |
+| `setup` | `{repo, sources, password, useExisting}` | `Status`. Creates the backup in the folder `repo` and starts backing up. With `useExisting: true`, carries on with the backup already there, such as on a new computer |
 | `settings` | `{sources, excludes}` | `Status`. Replaces both lists. `excludes` are whole names, or names joined by `/`, not patterns |
 | `backup` | none | `{}` at once. Follow progress through `status` |
 | `test` | none | `{}` at once. Runs a restore test |
@@ -79,7 +79,7 @@ Paths in the timeline always use `/`. On Windows, `C:\Users\ana` is `/C/Users/an
 
 ## Errors
 
-`message` is written for the user. Codes: `-32000` failed, `-32001` busy (try again soon), `-32002` not set up, plus the standard JSON-RPC ones.
+`message` is written for the user. Codes: `-32000` failed, `-32001` busy (try again soon), `-32002` not set up, `-32003` the folder chosen in `setup` already has a backup (ask whether to use it, and warn that only one computer can), plus the standard JSON-RPC ones.
 
 ## What apps must do
 

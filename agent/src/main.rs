@@ -34,6 +34,9 @@ enum Command {
         repo: PathBuf,
         #[arg(long)]
         password_file: Option<PathBuf>,
+        /// Carry on with the backup already in that folder, such as on a new computer
+        #[arg(long)]
+        existing: bool,
         /// Folders to back up
         #[arg(required = true)]
         sources: Vec<PathBuf>,
@@ -281,9 +284,9 @@ fn find_restic(given: Option<PathBuf>) -> Result<PathBuf> {
 fn run() -> Result<ExitCode> {
     let cli = Cli::parse();
     let home = cli.home.map_or_else(default_home, Ok)?;
-    if let Command::Init { repo, password_file, sources } = cli.command {
+    if let Command::Init { repo, password_file, existing, sources } = cli.command {
         std::fs::create_dir_all(&home)?;
-        setup::set_up(&find_restic(cli.restic)?, &home.canonicalize()?, &repo, &sources, password_file)?;
+        setup::set_up(&find_restic(cli.restic)?, &home.canonicalize()?, &repo, &sources, password_file, existing)?;
         println!("Ready. Skipping: {}", DEFAULT_EXCLUDES.join(", "));
         println!("Keep your password safe. Without it, nobody can open this backup.");
         return Ok(ExitCode::SUCCESS);
