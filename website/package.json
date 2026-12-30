@@ -1,0 +1,7 @@
+{
+  "name": "fernback-website",
+  "private": true,
+  "type": "module",
+  "scripts": { "build": "node build.js", "start": "node build.js --serve" },
+  "dependencies": { "@fontsource-variable/schibsted-grotesk": "^5", "marked": "^17" }
+}

@@ -1,0 +1,19 @@
+# Drives and unplugging
+
+## Unplugging
+
+Unplug the drive whenever you need to, but eject it first, as with any drive. If it's pulled out during a backup, that backup is lost, and the earlier ones stay intact.
+
+The agent notices within about 30 seconds when the drive is back, and catches up. After three days without a backup, it tells you.
+
+## A folder that's on another drive
+
+If you back up a folder on a second drive and that drive is unplugged, the rest is still backed up. The missing folder is reported, and its last copy is kept.
+
+## When the drive fills up
+
+New backups fail and tell you why. Older ones stay intact. Fernback doesn't yet delete old backups early to make room, so you would need a bigger drive or fewer folders.
+
+## One drive, two computers
+
+Give each computer its own backup folder. Two computers can't share one.
