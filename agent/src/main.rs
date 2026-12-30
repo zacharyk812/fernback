@@ -236,7 +236,7 @@ fn show_status(home: &Path) -> Result<ExitCode> {
     }
     status.warnings.iter().for_each(|w| println!("Warning: {w}"));
     let problems = service::problems(&status, now()?);
-    problems.iter().for_each(|p| println!("PROBLEM: {p}"));
+    problems.iter().for_each(|p| println!("PROBLEM: {}", p.message));
     status.unreadable.iter().for_each(|f| println!("  {f}"));
     status.proof_failures.iter().for_each(|f| println!("  {}: {}", f.path, f.error));
     Ok(if is_running && problems.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE })

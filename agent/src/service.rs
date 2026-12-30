@@ -107,30 +107,47 @@ pub fn wait_reason(status: &Status, on: Conditions) -> Option<Phase> {
     }
 }
 
-/// Problems worth interrupting the user for.
-pub fn problems(status: &Status, now: u64) -> Vec<String> {
+/// Something worth interrupting the user for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Problem {
+    /// Stays the same, so that apps can tell problems apart. Listed in docs/api.md.
+    pub code: &'static str,
+    /// Written for the user.
+    pub message: String,
+}
+
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+pub fn problems(status: &Status, now: u64) -> Vec<Problem> {
     let mut all = Vec::new();
+    let mut add = |code, message| all.push(Problem { code, message });
     if !status.proof_failures.is_empty() {
-        all.push(format!("{} files failed their restore test", status.proof_failures.len()));
+        let files = count(status.proof_failures.len(), "file failed its", "files failed their");
+        add("restore_test_failed", format!("{files} restore test"));
     }
     let since = status.last_backup.or(status.first_run);
     if since.is_some_and(|since| since > now + HOUR) {
-        all.push("The last backup is dated in the future. Check this computer's clock".into());
+        add("clock_wrong", "The last backup is dated in the future. Check this computer's clock".into());
     } else if let Some(since) = since
         && now.saturating_sub(since) >= STALE_AFTER
     {
-        all.push(format!("No backup for {} days", (now - since) / DAY));
+        add("no_recent_backup", format!("No backup for {} days", (now - since) / DAY));
     } else if status.failures >= RETRY_AFTER.len() {
-        all.push("The last few backups failed".into());
+        add("backups_failing", "The last few backups failed".into());
     }
     // Only while there are backups to test. Otherwise the problem above says enough.
     if let (Some(backup), Some(tested)) = (status.last_backup, status.last_proof.or(status.first_run))
         && backup.saturating_sub(tested) >= STALE_AFTER
     {
-        all.push(format!("No restore test has finished for {} days", (backup - tested) / DAY));
+        add("restore_test_overdue", format!("No restore test has finished for {} days", (backup - tested) / DAY));
     }
     if !status.unreadable.is_empty() {
-        all.push(format!("{} files or folders can't be read, so they aren't backed up", status.unreadable.len()));
+        let n = status.unreadable.len();
+        let items =
+            count(n, "file or folder can't be read, so it isn't", "files or folders can't be read, so they aren't");
+        add("unreadable", format!("{items} backed up"));
     }
     all
 }
@@ -406,9 +423,16 @@ mod tests {
         let quiet =
             Status { first_run: Some(0), last_backup: Some(10 * DAY), last_proof: Some(9 * DAY), ..Status::default() };
         assert!(problems(&quiet, 12 * DAY).is_empty());
-        assert_eq!(problems(&quiet, 13 * DAY), ["No backup for 3 days"]);
+        let found = |status: &Status, now| {
+            let all = problems(status, now).into_iter();
+            all.map(|p| (p.code, p.message)).collect::<Vec<_>>()
+        };
+        assert_eq!(found(&quiet, 13 * DAY), [("no_recent_backup", "No backup for 3 days".into())]);
         let never = Status { first_run: Some(0), ..Status::default() };
-        assert_eq!(problems(&never, 4 * DAY), ["No backup for 4 days"]);
+        assert_eq!(found(&never, 4 * DAY), [("no_recent_backup", "No backup for 4 days".into())]);
+        let one = Status { unreadable: vec!["x".into()], ..Status::default() };
+        let message = "1 file or folder can't be read, so it isn't backed up".into();
+        assert_eq!(found(&one, 0), [("unreadable", message)]);
     }
 
     #[test]

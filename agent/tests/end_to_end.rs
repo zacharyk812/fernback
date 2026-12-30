@@ -999,7 +999,7 @@ fn the_agent_stops_deleting_when_a_restore_test_fails() {
         let failures = &agent.status().proof_failures;
         assert!(failures.iter().any(|f| f.path == s.path("x")), "day {day}: {failures:?}");
         assert_eq!(agent.status().last_cleanup, cleaned, "deleted old backups when new ones may be bad");
-        assert!(problems(agent.status(), at(day).now)[0].contains("restore test"));
+        assert!(problems(agent.status(), at(day).now)[0].code == "restore_test_failed");
     }
     for (bytes, pack) in packs {
         fs::write(pack, bytes).unwrap();

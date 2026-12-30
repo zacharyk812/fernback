@@ -3,7 +3,7 @@
 use crate::app::{Failure, View, drive_space, load_profile};
 use crate::catalog::{Entry, Incomplete, Point};
 use crate::engine::{Busy, Kind, Restic};
-use crate::service::{Orders, Phase, is_connected, load_status, next_backup, problems};
+use crate::service::{Orders, Phase, Problem, is_connected, load_status, next_backup, problems};
 use crate::setup;
 use anyhow::{Context, Result};
 use serde::de::DeserializeOwned;
@@ -85,7 +85,7 @@ struct StatusReply {
     unreadable: Vec<String>,
     warnings: Vec<String>,
     last_cleanup: Option<u64>,
-    problems: Vec<String>,
+    problems: Vec<Problem>,
 }
 
 #[derive(Serialize)]
@@ -302,6 +302,8 @@ impl Hub {
                 self.order(|o| o.test = true);
                 Ok(json!({}))
             }
+            // The timeline appears with the first backup. Until then, having none isn't an error.
+            "snapshots" if !self.home.join("catalog.db").exists() => Ok(json!([])),
             "snapshots" => {
                 let all = self.view()?.catalog().snapshots_with_kind()?;
                 let all =

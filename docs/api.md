@@ -55,7 +55,7 @@ Reading and restoring work during a backup. While the timeline is still being pu
   "unreadable": ["/Users/ana/y: can't be read"],
   "warnings": [],
   "lastCleanup": 1798660000,
-  "problems": ["No backup for 3 days"]  // worth interrupting the user for
+  "problems": [{"code": "no_recent_backup", "message": "No backup for 3 days"}]  // worth interrupting the user for
 }
 
 // Snapshot
@@ -83,6 +83,7 @@ Paths in the timeline always use `/`. On Windows, `C:\Users\ana` is `/C/Users/an
 
 ## What apps must do
 
+- Choose what to advise by a problem's `code`, never by its `message`, which may change. Codes: `no_recent_backup`, `backups_failing`, `restore_test_failed`, `restore_test_overdue`, `unreadable`, `clock_wrong`. Show the message alone for a code you don't know.
 - Say "protected" only if `lastBackup` is less than a day old and `problems` is empty.
 - Show a notification when a new problem appears, not each time the status changes.
 - Never ask for the password after setup, and never store or log it.
