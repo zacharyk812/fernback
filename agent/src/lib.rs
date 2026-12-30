@@ -3,5 +3,9 @@
 pub mod app;
 pub mod catalog;
 pub mod changes;
+pub mod cleanup;
 pub mod engine;
+#[cfg(target_os = "macos")]
+pub mod launchd;
 pub mod plan;
+pub mod service;

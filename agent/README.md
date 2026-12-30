@@ -18,6 +18,33 @@ fernback restore ~/some-test-folder/notes.txt --to /tmp/restored
 fernback prove
 ```
 
+## Back up in the background
+
+This needs a password file: `fernback init --password-file <file> ...`
+
+```sh
+fernback agent install     # Mac: starts now and at every login
+fernback agent run         # any system: runs here until stopped
+fernback status            # exits with 1 if something needs attention
+fernback agent uninstall
+```
+
+- Backs up every hour, or every 3 hours on battery. Below 20% battery, it waits
+- Catches up after sleep. If the backup drive is unplugged, it waits, and starts within 30 seconds of the drive coming back
+- After a failure, it tries again in 5 minutes, then 15, then every hour
+- Once a day, it restores up to 50 random files to test them. A file that fails is tested again each time until it passes
+- Reports a problem after 3 days without a backup, 3 failures in a row, or a failed restore test
+
+## Cleaning up old backups
+
+The agent does this daily, or run `fernback cleanup` (`--dry-run` only shows what would go). It keeps:
+
+- everything from the newest 2 days that have backups
+- the last full backup of each day, for 30 days that have backups
+- the last full backup of each week, forever
+
+It also keeps the last copy of any file that can no longer be read. The agent deletes nothing while a restore test is failing. Freeing the space happens once a week, or right away with `fernback cleanup`. Days and weeks are in UTC.
+
 ## Test it
 
 ```sh
@@ -34,6 +61,9 @@ cargo run --release --example timeline_bench    # 500,000 files, 300 snapshots
 | `catalog.rs` | The timeline and search, in SQLite |
 | `changes.rs` | Asks macOS what changed |
 | `plan.rs` | Turns those changes into what a small backup must hold |
+| `cleanup.rs` | Chooses which old backups to delete |
+| `service.rs` | The background agent: when to work, and how it went |
+| `launchd.rs` | Starts the agent at login on Mac |
 | `app.rs` | Backup, restore, proof, and keeping the timeline in step |
 
 ## Full and small backups
@@ -50,9 +80,16 @@ If anything is uncertain, Fernback falls back to a full backup. **To restore wit
 - A file that can't be read is missing from that snapshot, though it's reported and older versions stay available
 - An empty folder restored from a small backup gets default permissions
 
+- If one source folder is missing, such as one on an unplugged drive, nothing is backed up until it returns
+- Each backup folder is for one computer only
+- `fernback status` shows only the agent's work, not backups you start yourself
+
 ## Not done yet
 
-- No scheduling, cleanup of old backups, or background service
+- No notifications. Problems only show in `fernback status`
+- Old backups aren't deleted early when the drive is nearly full
+- Unusually large changes, such as ransomware, don't pause cleanup yet
+- Starting at login is Mac only
 - No filesystem snapshots, so files being written during a backup may be inconsistent
 - Mac ACLs, hidden flags, and creation dates are not restored
 - Small backups are Mac only. Other systems always do full ones

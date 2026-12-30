@@ -2,10 +2,13 @@
 
 use fernback_agent::app::{App, BackupKind, BackupReport, Profile, snapshot_path};
 use fernback_agent::engine::{BackupOutcome, Diff, Engine, Kind, Node, Partial, Password, Restic, Snapshot};
-use std::collections::BTreeMap;
+use fernback_agent::service::{Conditions, Phase, Power, Service, problems};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::rc::Rc;
 
 struct Setup {
     _temp: tempfile::TempDir,
@@ -56,7 +59,7 @@ impl Setup {
     }
 }
 
-fn full(app: &mut App<Restic>) -> String {
+fn full<E: Engine>(app: &mut App<E>) -> String {
     let report = app.backup(true).unwrap();
     assert_eq!(report.kind, BackupKind::Full);
     assert!(report.unreadable.is_empty(), "{:?}", report.unreadable);
@@ -64,7 +67,7 @@ fn full(app: &mut App<Restic>) -> String {
 }
 
 #[cfg(target_os = "macos")]
-fn quick(app: &mut App<Restic>) -> BackupReport {
+fn quick<E: Engine>(app: &mut App<E>) -> BackupReport {
     let report = app.backup(false).unwrap();
     assert_ne!(report.kind, BackupKind::Full, "fell back to a full backup");
     report
@@ -83,7 +86,7 @@ fn from_engine(engine: &Restic, snapshot: &str) -> Listing {
     all
 }
 
-fn from_catalog(app: &App<Restic>, snapshot: &str) -> Listing {
+fn from_catalog<E: Engine>(app: &App<E>, snapshot: &str) -> Listing {
     let mut all = Listing::new();
     let mut folders = vec!["/".to_owned()];
     while let Some(folder) = folders.pop() {
@@ -97,7 +100,7 @@ fn from_catalog(app: &App<Restic>, snapshot: &str) -> Listing {
     all
 }
 
-fn assert_catalog_matches(setup: &Setup, app: &App<Restic>) {
+fn assert_catalog_matches<E: Engine>(setup: &Setup, app: &App<E>) {
     let engine = setup.engine();
     for s in engine.snapshots().unwrap().into_iter().filter(|s| s.partial.is_none()) {
         assert_eq!(from_catalog(app, &s.id), from_engine(&engine, &s.id), "snapshot {}", s.id);
@@ -274,7 +277,7 @@ fn backs_up_only_what_changed() {
         list.into_iter().map(|e| (e.name, e.size)).collect::<Vec<_>>()
     };
     assert_eq!(sizes(&app), [("edit".into(), 2), ("keep".into(), 1)]);
-    let proof = app.prove(10).unwrap();
+    let proof = app.prove(10, &[]).unwrap();
     assert_eq!((proof.matched, proof.failed.len()), (2, 0), "{:?}", proof.failed);
     // The next full backup must agree, without inventing new versions.
     full(&mut app);
@@ -330,7 +333,7 @@ fn on_disk(root: &Path) -> DiskState {
 }
 
 #[cfg(target_os = "macos")]
-fn assert_view(s: &Setup, app: &App<Restic>, snapshot: &str, disk: &DiskState, seed: u64) {
+fn assert_view<E: Engine>(s: &Setup, app: &App<E>, snapshot: &str, disk: &DiskState, seed: u64) {
     let root = s.path("");
     let view: BTreeMap<_, _> = from_catalog(app, snapshot)
         .into_iter()
@@ -356,7 +359,8 @@ fn random_changes(seed: u64) {
     const NAMES: [&str; 4] = ["a", "b", "c d", "é"];
     let s = Setup::new();
     let mut random = Random(seed);
-    let mut app = s.app();
+    let dates = Dates::default();
+    let mut app = dates.app(&s);
     s.write("a/b/c d", "start");
     let mut saved = vec![(full(&mut app), on_disk(&s.source))];
     for round in 0..5 {
@@ -398,6 +402,7 @@ fn random_changes(seed: u64) {
             };
         }
         let disk = on_disk(&s.source);
+        dates.wait(12 + random.below(40) as i64);
         if round == 2 {
             saved.push((full(&mut app), disk));
         } else if let Some(id) = quick(&mut app).snapshot_id {
@@ -408,18 +413,28 @@ fn random_changes(seed: u64) {
         let (id, disk) = saved.last().unwrap();
         assert_view(&s, &app, id, disk, seed);
     }
-    let check = |app: &App<Restic>, saved: &[(String, DiskState)]| {
+    let check = |app: &App<_>, saved: &[(String, DiskState)]| {
         for (id, disk) in saved {
             assert_view(&s, app, id, disk, seed);
         }
     };
+    check(&app, &saved);
+    let ids = |app: &App<_>| app.catalog().snapshots().unwrap().into_iter().map(|p| p.id).collect::<Vec<_>>();
+    let mut expected = ids(&app);
+    let removal = app.cleanup(false).unwrap();
+    let is_kept = |id: &String| !removal.partial.contains(id) && !removal.full.contains(id);
+    expected.retain(is_kept);
+    assert_eq!(ids(&app), expected, "seed {seed}: lost more than chosen");
+    println!("seed {seed}: cleanup deleted {} small, {} full", removal.partial.len(), removal.full.len());
+    saved.retain(|(id, _)| is_kept(id));
+    app.free_space().unwrap();
     check(&app, &saved);
     for pick in [saved.len() / 3, saved.len() - 1] {
         let (id, disk) = &saved[pick];
         let restored = app.restore(&s.path(""), Some(id), &s.root.join("out")).unwrap();
         assert_eq!(&on_disk(&restored), disk, "seed {seed}: restored folder differs");
     }
-    let proof = app.prove(20).unwrap();
+    let proof = app.prove(20, &[]).unwrap();
     assert!(proof.failed.is_empty(), "seed {seed}: {:?}", proof.failed);
 
     // Drop the oldest full backup and the small ones that depend on it.
@@ -476,19 +491,8 @@ fn files_in(dir: &Path) -> Vec<PathBuf> {
     entries.flat_map(|p| if p.is_dir() { files_in(&p) } else { vec![p] }).collect()
 }
 
-#[test]
-fn proof_passes_for_good_backups_and_fails_for_damaged_ones() {
-    let s = Setup::new();
-    for n in 0..20 {
-        s.write(&format!("d [{}]/f{n}*", n % 3), format!("contents {n}"));
-    }
-    let mut app = s.app();
-    full(&mut app);
-    s.write("d [0]/f0*", "changed since");
-    let proof = app.prove(50).unwrap();
-    assert_eq!((proof.matched, proof.restored, proof.failed.len()), (19, 1, 0), "{:?}", proof.failed);
-
-    // Flip a byte in the middle of every data pack.
+/// Flips a byte in the middle of every data pack.
+fn damage(s: &Setup) {
     for pack in files_in(&s.root.join("repo/data")) {
         let mut bytes = fs::read(&pack).unwrap();
         let middle = bytes.len() / 3;
@@ -499,8 +503,23 @@ fn proof_passes_for_good_backups_and_fails_for_damaged_ones() {
         fs::set_permissions(&pack, permissions).unwrap();
         fs::write(&pack, bytes).unwrap();
     }
+}
+
+#[test]
+fn proof_passes_for_good_backups_and_fails_for_damaged_ones() {
+    let s = Setup::new();
+    for n in 0..20 {
+        s.write(&format!("d [{}]/f{n}*", n % 3), format!("contents {n}"));
+    }
+    let mut app = s.app();
+    full(&mut app);
+    s.write("d [0]/f0*", "changed since");
+    let proof = app.prove(50, &[]).unwrap();
+    assert_eq!((proof.matched, proof.restored, proof.failed.len()), (19, 1, 0), "{:?}", proof.failed);
+
+    damage(&s);
     fs::remove_dir_all(s.root.join("cache")).unwrap();
-    assert!(!app.prove(50).unwrap().failed.is_empty(), "damage was not noticed");
+    assert!(!app.prove(50, &[]).unwrap().failed.is_empty(), "damage was not noticed");
 }
 
 #[test]
@@ -572,8 +591,26 @@ fn random_changes_with_many_seeds() {
     });
 }
 
+/// Pretends snapshots were made at other times, to test cleanup without waiting for weeks.
+#[derive(Clone, Default)]
+struct Dates {
+    hour: Rc<Cell<i64>>,
+    seen: Rc<RefCell<HashMap<String, i64>>>,
+}
+
+impl Dates {
+    fn wait(&self, hours: i64) {
+        self.hour.set(self.hour.get() + hours);
+    }
+    fn app(&self, s: &Setup) -> App<Meddler<fn()>> {
+        // Some day in 2001, at midnight.
+        self.hour.set(11_500 * 24);
+        App::open(Meddler(s.engine(), (|| {}) as fn(), self.clone()), s.profile(), &s.root.join("home")).unwrap()
+    }
+}
+
 /// Runs something right after each backup, before Fernback sees the result.
-struct Meddler<F: Fn()>(Restic, F);
+struct Meddler<F: Fn()>(Restic, F, Dates);
 impl<F: Fn()> Engine for Meddler<F> {
     fn backup(&self, t: &[PathBuf], e: &[String], p: Option<&Partial>) -> anyhow::Result<BackupOutcome> {
         let outcome = self.0.backup(t, e, p);
@@ -584,7 +621,15 @@ impl<F: Fn()> Engine for Meddler<F> {
         self.0.init()
     }
     fn snapshots(&self) -> anyhow::Result<Vec<Snapshot>> {
-        self.0.snapshots()
+        let mut all = self.0.snapshots()?;
+        if self.2.hour.get() > 0 {
+            let mut seen = self.2.seen.borrow_mut();
+            for s in &mut all {
+                s.time_ns = *seen.entry(s.id.clone()).or_insert(self.2.hour.get() * 3_600_000_000_000);
+            }
+            all.sort_by_key(|s| s.time_ns);
+        }
+        Ok(all)
     }
     fn list(&self, s: &str, u: Option<&str>, f: &mut dyn FnMut(Node) -> anyhow::Result<()>) -> anyhow::Result<()> {
         self.0.list(s, u, f)
@@ -595,8 +640,11 @@ impl<F: Fn()> Engine for Meddler<F> {
     fn diff(&self, a: &str, b: &str) -> anyhow::Result<Vec<Diff>> {
         self.0.diff(a, b)
     }
-    fn discard(&self, s: &str) -> anyhow::Result<()> {
-        self.0.discard(s)
+    fn forget(&self, s: &[String]) -> anyhow::Result<()> {
+        self.0.forget(s)
+    }
+    fn prune(&self) -> anyhow::Result<()> {
+        self.0.prune()
     }
     fn read(&self, s: &str, p: &str) -> anyhow::Result<Vec<u8>> {
         self.0.read(s, p)
@@ -612,7 +660,7 @@ fn a_source_lost_during_a_backup_is_not_a_deletion() {
     s.write("x", "1");
     full(&mut s.app());
     let pull = || fs::rename(&s.source, s.root.join("unplugged")).unwrap();
-    let mut app = App::open(Meddler(s.engine(), pull), s.profile(), &s.root.join("home")).unwrap();
+    let mut app = App::open(Meddler(s.engine(), pull, Dates::default()), s.profile(), &s.root.join("home")).unwrap();
     let error = app.backup(true).unwrap_err().to_string();
     assert!(error.contains("disconnected"), "{error}");
     assert_eq!(s.engine().snapshots().unwrap().len(), 1, "kept a bad snapshot");
@@ -767,4 +815,187 @@ fn a_damaged_small_backup_does_not_block_others() {
     app.rebuild().unwrap();
     assert_eq!(app.take_warnings().len(), 1);
     assert_eq!(app.catalog().get(&s.path("x"), None).unwrap().unwrap().size, 2);
+}
+
+#[test]
+fn cleanup_thins_out_old_backups_and_frees_space() {
+    let s = Setup::new();
+    let dates = Dates::default();
+    let mut app = dates.app(&s);
+    let mut random = Random(1);
+    let mut saved = Vec::new();
+    for _ in 0..8 {
+        let big: Vec<u8> = (0..300_000).map(|_| random.below(256) as u8).collect();
+        s.write("big", &big);
+        saved.push((full(&mut app), big));
+        dates.wait(12);
+    }
+    let size = || files_in(&s.root.join("repo/data")).iter().map(|f| fs::metadata(f).unwrap().len()).sum::<u64>();
+    let before = size();
+    let planned = app.cleanup(true).unwrap();
+    assert_eq!(app.catalog().snapshots().unwrap().len(), 8, "a dry run deleted something");
+    // Four days of two backups. Both are kept for the newest two days, and the later one before that.
+    let gone: Vec<_> = [2, 0].iter().map(|n| saved[*n].0.clone()).collect();
+    assert_eq!(planned.full, gone);
+    assert_eq!(app.cleanup(false).unwrap(), planned);
+    app.free_space().unwrap();
+    assert!(size() < before * 9 / 10, "{before} bytes became {}", size());
+    assert_catalog_matches(&s, &app);
+    for (id, big) in saved.iter().filter(|(id, _)| !gone.contains(id)).take(2) {
+        let restored = app.restore(&s.path("big"), Some(id), &s.root.join("out")).unwrap();
+        assert!(fs::read(restored).unwrap() == *big);
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn cleanup_keeps_the_last_copy_of_files_that_became_unreadable() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Setup::new();
+    let dates = Dates::default();
+    let mut app = dates.app(&s);
+    s.write("private/deep/letter", "dear");
+    s.write("other", "1");
+    let precious = full(&mut app);
+    let allow = |mode| fs::set_permissions(s.source.join("private"), fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o000);
+    for day in 0..5 {
+        dates.wait(if day == 0 { 1 } else { 24 });
+        s.write("other", format!("{day}"));
+        assert!(!app.backup(true).unwrap().unreadable.is_empty());
+        app.cleanup(false).unwrap();
+    }
+    let letter = s.path("private/deep/letter");
+    assert!(app.catalog().get(&letter, None).unwrap().is_none(), "the test should hide it from the newest backup");
+    let restored = app.restore(&letter, Some(&precious), &s.root.join("out")).unwrap();
+    assert_eq!(fs::read(restored).unwrap(), b"dear");
+    // Once it can be read again, the old copy is no longer special.
+    allow(0o700);
+    full(&mut app);
+    assert_eq!(app.cleanup(false).unwrap().full, [precious]);
+}
+
+#[test]
+fn cleanup_refuses_when_it_cannot_know_what_was_unreadable() {
+    let s = Setup::new();
+    s.write("x", "1");
+    let mut app = s.app();
+    full(&mut app);
+    fs::remove_file(s.root.join("home/unreadable.json")).unwrap();
+    assert!(app.cleanup(false).unwrap_err().to_string().contains("nothing was deleted"));
+}
+
+#[test]
+fn recovers_from_the_lock_a_crash_leaves_behind() {
+    let s = Setup::new();
+    s.write("x", "1");
+    let mut app = s.app();
+    full(&mut app);
+    let e = s.engine();
+    let mut crashed = Command::new(&e.binary)
+        .env("RESTIC_PASSWORD", "test")
+        .arg("--repo")
+        .arg(&e.repo)
+        .arg("--cache-dir")
+        .arg(&e.cache)
+        .args(["backup", "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    // Restic writes a lock under a temporary name first, and ignores any left under that name.
+    let locks = s.root.join("repo/locks");
+    fs::write(locks.join(format!("{}-tmp-1", "0".repeat(64))), "half").unwrap();
+    let is_locked = || files_in(&locks).iter().any(|f| !f.to_str().unwrap().contains("-tmp-"));
+    while !is_locked() {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    crashed.kill().unwrap();
+    crashed.wait().unwrap();
+    assert!(is_locked(), "the test should leave a lock behind");
+    app.free_space().unwrap();
+    assert!(!is_locked());
+}
+
+#[test]
+fn the_agent_works_waits_and_recovers() {
+    let s = Setup::new();
+    s.write("x", "1");
+    let home = s.root.join("home");
+    let repo = s.root.join("repo");
+    let mut agent = Service::new(&home, || App::open(s.engine(), s.profile(), &home)).unwrap();
+    assert!(Service::new(&home, || App::open(s.engine(), s.profile(), &home)).is_err(), "two agents at once");
+    const HOUR: u64 = 3600;
+    let start = 1_000_000_000;
+    let at = |now| Conditions { now, connected: repo.join("config").is_file(), power: || Power::PluggedIn };
+
+    agent.step(at(start)).unwrap();
+    let status = agent.status().clone();
+    assert_eq!((status.phase, status.error.clone(), status.failures), (Phase::Idle, None, 0));
+    assert_eq!((status.last_backup, status.last_proof, status.proven_files), (Some(start), Some(start), 1));
+    assert_eq!((status.last_cleanup, status.last_prune), (Some(start), Some(start)), "{:?}", status.warnings);
+    assert_eq!(fernback_agent::service::load_status(&home), status);
+
+    // Not due yet. Then due, but the drive is unplugged.
+    agent.step(at(start + HOUR / 2)).unwrap();
+    assert_eq!(agent.status().last_backup, Some(start));
+    let away = s.root.join("away");
+    fs::rename(&repo, &away).unwrap();
+    agent.step(at(start + HOUR)).unwrap();
+    assert_eq!((agent.status().phase, agent.status().failures), (Phase::WaitingForDrive, 0));
+    assert!(problems(agent.status(), start + HOUR).is_empty(), "an unplugged drive is normal");
+    assert!(!problems(agent.status(), start + 80 * HOUR).is_empty(), "but not for days");
+    assert!(!repo.exists(), "made a new backup folder where the drive was");
+    fs::rename(&away, &repo).unwrap();
+    agent.step(at(start + 80 * HOUR)).unwrap();
+    assert_eq!(agent.status().last_backup, Some(start + 80 * HOUR));
+
+    // Someone is using the command line: not a failure, and tried again at the next tick.
+    let app = s.app();
+    agent.step(at(start + 81 * HOUR)).unwrap();
+    assert_eq!((agent.status().failures, agent.status().last_backup), (0, Some(start + 80 * HOUR)));
+    drop(app);
+
+    // A missing source is a failure, and the last good backup still counts.
+    fs::rename(&s.source, &away).unwrap();
+    agent.step(at(start + 81 * HOUR)).unwrap();
+    let status = agent.status();
+    assert_eq!((status.phase, status.failures), (Phase::WaitingToRetry, 1));
+    assert_eq!(status.last_backup, Some(start + 80 * HOUR));
+    assert!(status.error.as_ref().unwrap().contains("can't read"));
+    fs::rename(&away, &s.source).unwrap();
+    agent.step(at(start + 81 * HOUR + 60)).unwrap();
+    assert_eq!(agent.status().phase, Phase::WaitingToRetry);
+    agent.step(at(start + 81 * HOUR + 300)).unwrap();
+    assert_eq!((agent.status().failures, agent.status().error.clone()), (0, None));
+}
+
+#[test]
+fn the_agent_stops_deleting_when_a_restore_test_fails() {
+    let s = Setup::new();
+    s.write("x", "some contents");
+    let home = s.root.join("home");
+    let mut agent = Service::new(&home, || App::open(s.engine(), s.profile(), &home)).unwrap();
+    let at = |day: u64| Conditions { now: 1_000_000_000 + day * 86_400, connected: true, power: || Power::PluggedIn };
+    agent.step(at(0)).unwrap();
+    let cleaned = agent.status().last_cleanup;
+    assert!(cleaned.is_some());
+
+    // Restic's cache still has the folder structure, so only file contents are lost.
+    let packs: Vec<_> = files_in(&s.root.join("repo/data")).into_iter().map(|p| (fs::read(&p).unwrap(), p)).collect();
+    damage(&s);
+    s.write("y", "new and fine");
+    for day in 1..4 {
+        agent.step(at(day)).unwrap();
+        let failures = &agent.status().proof_failures;
+        assert!(failures.iter().any(|f| f.path == s.path("x")), "day {day}: {failures:?}");
+        assert_eq!(agent.status().last_cleanup, cleaned, "deleted old backups when new ones may be bad");
+        assert!(problems(agent.status(), at(day).now)[0].contains("restore test"));
+    }
+    for (bytes, pack) in packs {
+        fs::write(pack, bytes).unwrap();
+    }
+    agent.step(at(4)).unwrap();
+    assert!(agent.status().proof_failures.is_empty(), "{:?}", agent.status().proof_failures);
+    assert_eq!(agent.status().last_cleanup, Some(at(4).now));
 }

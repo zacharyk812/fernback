@@ -2,15 +2,16 @@
 
 use crate::catalog::{Catalog, Change, Entry};
 use crate::changes::{self, Changes, Edit, Marker};
+use crate::cleanup::{self, Removal};
 use crate::engine::{BackupOutcome, DiffKind, Engine, Kind, Node, Partial, Snapshot, escape_pattern};
 use crate::plan::{self, Plan, Scope, is_excluded, mtime_ns};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
 use std::io::{BufReader, ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Scan everything at least this often, to catch anything the system didn't report.
 const FULL_SCAN_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -46,6 +47,14 @@ struct State {
     last_full_secs: u64,
     /// Files that couldn't be read, to try again.
     unreadable: Vec<PathBuf>,
+}
+
+/// Files missing from the newest snapshot because they couldn't be read. Cleanup keeps their last copy.
+#[derive(Serialize, Deserialize)]
+struct Unreadable {
+    snapshot: String,
+    /// `None` if the engine didn't say which files.
+    paths: Option<Vec<PathBuf>>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,8 +100,27 @@ pub struct Proof {
     pub matched: usize,
     /// Restored in full, but the file on disk has changed since, so it can't be compared.
     pub restored: usize,
-    pub failed: Vec<String>,
+    pub failed: Vec<Failure>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Failure {
+    /// Empty if the problem isn't about one file.
+    pub path: String,
+    pub error: String,
+}
+
+/// Another Fernback is using this backup right now.
+#[derive(Debug)]
+pub struct Busy;
+
+impl std::fmt::Display for Busy {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("Fernback is already busy with this backup. Try again in a moment")
+    }
+}
+
+impl std::error::Error for Busy {}
 
 pub struct App<E: Engine> {
     engine: E,
@@ -104,7 +132,24 @@ pub struct App<E: Engine> {
     _lock: File,
 }
 
-fn write_json(file: &Path, value: &impl Serialize) -> Result<()> {
+/// Locks a file until it's dropped, or fails with [`Busy`].
+pub(crate) fn lock(path: &Path) -> Result<File> {
+    let file = File::create(path)?;
+    let started = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            // A process that is just starting briefly shares the locks of the one that started it.
+            Err(TryLockError::WouldBlock) if started.elapsed() < Duration::from_secs(1) => {
+                std::thread::sleep(Duration::from_millis(20))
+            }
+            Err(TryLockError::WouldBlock) => return Err(Busy.into()),
+            Err(TryLockError::Error(error)) => return Err(error.into()),
+        }
+    }
+}
+
+pub(crate) fn write_json(file: &Path, value: &impl Serialize) -> Result<()> {
     let dir = file.parent().context("file has no folder")?;
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
     serde_json::to_writer_pretty(&mut temp, value)?;
@@ -196,8 +241,7 @@ fn usable(stored: Vec<Snapshot>) -> Vec<Snapshot> {
 
 impl<E: Engine> App<E> {
     pub fn open(engine: E, profile: Profile, state_dir: &Path) -> Result<Self> {
-        let lock = File::create(state_dir.join("lock"))?;
-        lock.try_lock().ok().context("Fernback is already busy with this backup")?;
+        let lock = lock(&state_dir.join("lock"))?;
         let catalog = Catalog::open(&state_dir.join("catalog.db"))?;
         Ok(Self { engine, profile, state_dir: state_dir.to_owned(), catalog, warnings: vec![], _lock: lock })
     }
@@ -300,6 +344,7 @@ impl<E: Engine> App<E> {
         if plan.files.is_empty() && plan.trees.is_empty() && plan.removed.is_empty() {
             // Keep the old marker, so an edit that was slow to be reported is still seen next time.
             let unreadable = plan.unreadable.iter().map(|p| format!("{}: can't be read", p.display())).collect();
+            self.save_unreadable(&state.snapshot, Some(&plan.unreadable))?;
             write_json(&self.state_file(), &State { unreadable: plan.unreadable, ..state })?;
             return Ok(BackupReport {
                 kind: BackupKind::Nothing,
@@ -341,7 +386,7 @@ impl<E: Engine> App<E> {
     ) -> Result<BackupReport> {
         // If a source went away meanwhile, its files look deleted in this snapshot.
         if self.scope_id().ok().as_ref() != Some(&scope) {
-            self.engine.discard(&outcome.snapshot_id)?;
+            self.engine.forget(std::slice::from_ref(&outcome.snapshot_id))?;
             bail!("a folder being backed up was disconnected or replaced, so this backup was thrown away");
         }
         let mut messages: Vec<_> = unreadable.iter().map(|p| format!("{}: can't be read", p.display())).collect();
@@ -355,6 +400,7 @@ impl<E: Engine> App<E> {
             }
             messages.push(error.message);
         }
+        self.save_unreadable(&outcome.snapshot_id, can_retry.then_some(&unreadable))?;
         match marker {
             Some(marker) if can_retry => {
                 let snapshot = outcome.snapshot_id.clone();
@@ -374,6 +420,53 @@ impl<E: Engine> App<E> {
             bytes_added: outcome.bytes_added,
             unreadable: messages,
         })
+    }
+
+    fn unreadable_file(&self) -> PathBuf {
+        self.state_dir.join("unreadable.json")
+    }
+
+    fn save_unreadable(&self, snapshot: &str, paths: Option<&Vec<PathBuf>>) -> Result<()> {
+        write_json(&self.unreadable_file(), &Unreadable { snapshot: snapshot.to_owned(), paths: paths.cloned() })
+    }
+
+    /// Deletes old snapshots that are no longer worth keeping. Their space is freed by `free_space`.
+    pub fn cleanup(&mut self, dry_run: bool) -> Result<Removal> {
+        self.sync()?;
+        let known = self.catalog.snapshots()?;
+        let Some(newest) = known.last() else { return Ok(Removal::default()) };
+        let unreadable: Option<Unreadable> =
+            fs::read(self.unreadable_file()).ok().and_then(|text| serde_json::from_slice(&text).ok());
+        let Some(unreadable) = unreadable.filter(|u| u.snapshot == newest.id) else {
+            bail!("nothing was deleted, because this computer didn't make the newest backup. Back up first");
+        };
+        let Some(paths) = unreadable.paths else {
+            bail!("nothing was deleted, because some files couldn't be read and it isn't clear which");
+        };
+        // Damaged snapshots must not count as a day's good backup.
+        let skipped = self.catalog.skipped()?;
+        let stored: Vec<_> = self.engine.snapshots()?.into_iter().filter(|s| !skipped.contains(&s.id)).collect();
+        let mut protected = HashSet::new();
+        for path in &paths {
+            protected.extend(self.catalog.newest_sources(&snapshot_path(path)?)?);
+        }
+        if !paths.is_empty() {
+            // The timeline can't tell what these hold, so they may have a last copy too.
+            let is_known = |s: &Snapshot| known.iter().any(|k| k.id == s.id);
+            protected.extend(stored.iter().filter(|s| !is_known(s)).map(|s| s.id.clone()));
+        }
+        let removal = cleanup::choose(&stored, &protected);
+        if !dry_run && !removal.is_empty() {
+            self.engine.forget(&removal.partial)?;
+            self.engine.forget(&removal.full)?;
+            self.sync()?;
+        }
+        Ok(removal)
+    }
+
+    /// Frees the space used by deleted snapshots. This can take a while.
+    pub fn free_space(&self) -> Result<()> {
+        self.engine.prune()
     }
 
     /// Brings the timeline in step with the snapshots that really exist.
@@ -492,10 +585,17 @@ impl<E: Engine> App<E> {
         Ok(())
     }
 
-    /// Restores random files from the latest backup and compares them with the originals.
-    pub fn prove(&self, count: usize) -> Result<Proof> {
+    /// Restores random files from the latest backup, plus those in `again`, and compares them with the originals.
+    pub fn prove(&self, count: usize, again: &[String]) -> Result<Proof> {
+        let mut entries: BTreeMap<_, _> =
+            self.catalog.sample_files(count)?.into_iter().map(|e| (e.path.clone(), e)).collect();
+        for path in again {
+            if let Some(entry) = self.catalog.get(path, None)?.filter(|e| e.kind == Kind::File) {
+                entries.insert(path.clone(), entry);
+            }
+        }
         let mut by_source = BTreeMap::<String, Vec<Entry>>::new();
-        for entry in self.catalog.sample_files(count)? {
+        for entry in entries.into_values() {
             by_source.entry(entry.source.clone()).or_default().push(entry);
         }
         let mut proof = Proof::default();
@@ -508,12 +608,12 @@ impl<E: Engine> App<E> {
                 match self.compare(entry, &staging.path().join(name)) {
                     Ok(true) => proof.matched += 1,
                     Ok(false) => proof.restored += 1,
-                    Err(error) => proof.failed.push(format!("{}: {error:#}", entry.path)),
+                    Err(error) => proof.failed.push(Failure { path: entry.path.clone(), error: format!("{error:#}") }),
                 }
             }
             // Files can look right even though restic reported a problem.
             if let Err(error) = result {
-                proof.failed.push(format!("{error:#}"));
+                proof.failed.push(Failure { path: String::new(), error: format!("{error:#}") });
             }
         }
         Ok(proof)
