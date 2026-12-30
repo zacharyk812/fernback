@@ -18,7 +18,7 @@ Ignore fields you don't know. Times are whole seconds since 1970. Sizes are byte
 | `status` | none | `Status` |
 | `subscribe` | none | `Status`, then a `status` notification with a `Status` each time it changes |
 | `setup` | `{repo, sources, password}` | `Status`. Creates the backup in the folder `repo` and starts backing up |
-| `settings` | `{sources, excludes}` | `Status`. Replaces both lists |
+| `settings` | `{sources, excludes}` | `Status`. Replaces both lists. `excludes` are whole names, or names joined by `/`, not patterns |
 | `backup` | none | `{}` at once. Follow progress through `status` |
 | `test` | none | `{}` at once. Runs a restore test |
 | `snapshots` | none | `[Snapshot]`, oldest first |

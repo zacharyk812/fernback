@@ -1,7 +1,7 @@
 //! The background agent: decides when to work, does one job at a time, and records how it went.
 
-use crate::app::{App, BackupKind, Busy, Failure, lock, write_json};
-use crate::engine::Engine;
+use crate::app::{App, BackupKind, Failure, lock, write_json};
+use crate::engine::{Busy, Engine};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -78,6 +78,13 @@ pub struct Conditions {
     pub power: fn() -> Power,
 }
 
+/// What the user asked for, to do as soon as possible.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Orders {
+    pub backup: bool,
+    pub test: bool,
+}
+
 /// True if it never happened, was long enough ago, or is in the future because the clock moved.
 fn is_due(last: Option<u64>, every: u64, now: u64) -> bool {
     last.is_none_or(|last| last > now || now - last >= every)
@@ -138,13 +145,32 @@ pub struct Service<E: Engine, F: Fn() -> Result<App<E>>> {
     /// The app is opened for each job, so the command line can be used in between.
     open: F,
     status: Status,
+    orders: Orders,
+    on_change: Box<dyn Fn()>,
     _lock: fs::File,
 }
 
 impl<E: Engine, F: Fn() -> Result<App<E>>> Service<E, F> {
     pub fn new(home: &Path, open: F) -> Result<Self> {
         let lock = lock(&home.join("agent.lock")).context("the background agent is already running")?;
-        Ok(Self { home: home.to_owned(), open, status: load_status(home), _lock: lock })
+        Ok(Self {
+            home: home.to_owned(),
+            open,
+            status: load_status(home),
+            orders: Orders::default(),
+            on_change: Box::new(|| {}),
+            _lock: lock,
+        })
+    }
+
+    /// Calls this each time the saved status changes.
+    pub fn on_change(&mut self, f: impl Fn() + 'static) {
+        self.on_change = Box::new(f);
+    }
+
+    pub fn order(&mut self, orders: Orders) {
+        self.orders.backup |= orders.backup;
+        self.orders.test |= orders.test;
     }
 
     pub fn status(&self) -> &Status {
@@ -157,13 +183,20 @@ impl<E: Engine, F: Fn() -> Result<App<E>>> Service<E, F> {
         if self.status == before {
             return Ok(());
         }
-        write_json(&status_file(&self.home), &self.status)
+        write_json(&status_file(&self.home), &self.status)?;
+        (self.on_change)();
+        Ok(())
     }
 
     /// Does whatever is due now. An error means the status could not be saved.
     pub fn step(&mut self, on: Conditions) -> Result<()> {
         self.save(|s| s.first_run = s.first_run.or(Some(on.now)))?;
-        if let Some(phase) = wait_reason(&self.status, on) {
+        let wait = wait_reason(&self.status, on);
+        let orders = self.orders;
+        if !on.connected {
+            self.orders = Orders::default();
+        }
+        if let Some(phase) = wait.filter(|_| !(on.connected && (orders.backup || orders.test))) {
             return self.save(|s| {
                 s.phase = phase;
                 if phase == Phase::WaitingForDrive {
@@ -179,6 +212,18 @@ impl<E: Engine, F: Fn() -> Result<App<E>>> Service<E, F> {
             Err(error) if error.is::<Busy>() => return Ok(()),
             Err(error) => return self.failed(on, error),
         };
+        self.orders = Orders::default();
+        if wait.is_some() && !orders.backup {
+            // A test between backups.
+            let error = match app.sync() {
+                Ok(()) => self.prove(on, &mut app)?,
+                Err(error) => Some(format!("The restore test could not run: {error:#}")),
+            };
+            return self.save(|s| {
+                s.phase = Phase::Idle;
+                s.warnings.extend(error);
+            });
+        }
         self.save(|s| s.phase = Phase::BackingUp)?;
         let report = match app.backup(false) {
             Ok(report) => report,
@@ -192,24 +237,9 @@ impl<E: Engine, F: Fn() -> Result<App<E>>> Service<E, F> {
             s.error = None;
             s.unreadable = report.unreadable;
         })?;
-        if is_due(self.status.last_proof, PROVE_EVERY, on.now) || !self.status.proof_failures.is_empty() {
-            self.save(|s| s.phase = Phase::Proving)?;
-            let again: Vec<_> = self.status.proof_failures.iter().map(|f| f.path.clone()).collect();
-            let proof = app.prove(PROVE_FILES, &again).and_then(|proof| {
-                if !proof.failed.is_empty() {
-                    // If the drive was just unplugged, that isn't the backup's fault, and this fails too.
-                    app.sync()?;
-                }
-                Ok(proof)
-            });
-            match proof {
-                Ok(proof) => self.save(|s| {
-                    s.last_proof = Some(on.now);
-                    s.proven_files = proof.matched + proof.restored;
-                    s.proof_failures = proof.failed;
-                })?,
-                Err(error) => warnings.push(format!("The restore test could not run: {error:#}")),
-            }
+        if is_due(self.status.last_proof, PROVE_EVERY, on.now) || !self.status.proof_failures.is_empty() || orders.test
+        {
+            warnings.extend(self.prove(on, &mut app)?);
         }
         // Old backups may be all that's left if new ones can't be restored, so only delete after a good test.
         let is_proven = self.status.last_proof.is_some() && self.status.proof_failures.is_empty();
@@ -235,6 +265,28 @@ impl<E: Engine, F: Fn() -> Result<App<E>>> Service<E, F> {
                 s.warnings = warnings;
             }
         })
+    }
+
+    /// Restores some files to test them. Returns a warning if the test couldn't run.
+    fn prove(&mut self, on: Conditions, app: &mut App<E>) -> Result<Option<String>> {
+        self.save(|s| s.phase = Phase::Proving)?;
+        let again: Vec<_> = self.status.proof_failures.iter().map(|f| f.path.clone()).collect();
+        let proof = app.prove(PROVE_FILES, &again).and_then(|proof| {
+            if !proof.failed.is_empty() {
+                // If the drive was just unplugged, that isn't the backup's fault, and this fails too.
+                app.sync()?;
+            }
+            Ok(proof)
+        });
+        match proof {
+            Ok(proof) => self.save(|s| {
+                s.last_proof = Some(on.now);
+                s.proven_files = proof.matched + proof.restored;
+                s.proof_failures = proof.failed;
+            })?,
+            Err(error) => return Ok(Some(format!("The restore test could not run: {error:#}"))),
+        }
+        Ok(None)
     }
 
     fn failed(&mut self, on: Conditions, error: anyhow::Error) -> Result<()> {
@@ -264,6 +316,12 @@ pub fn power() -> Power {
     }
     let output = std::process::Command::new("/usr/bin/pmset").args(["-g", "batt"]).output();
     output.map_or(Power::PluggedIn, |out| parse_power(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// When the next backup is due, if that's all it's waiting for.
+pub fn next_backup(status: &Status, now: u64) -> Option<u64> {
+    let next = status.last_backup? + BACKUP_EVERY;
+    (status.phase == Phase::Idle && next > now).then_some(next)
 }
 
 /// True if the drive is plugged in and really holds the backup.

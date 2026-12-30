@@ -6,7 +6,7 @@
 
 use crate::engine::{Kind, Node, Snapshot};
 use anyhow::{Context, Result, bail};
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, Transaction, params};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -231,6 +231,21 @@ impl Catalog {
         Ok(catalog)
     }
 
+    /// Opens the catalog without changing it, even while a backup adds to it.
+    pub fn open_to_read(file: &Path) -> Result<Self> {
+        if !file.exists() {
+            bail!("there are no backups yet");
+        }
+        // Even a reader has to update the write-ahead log's index, so this can't be a read-only connection.
+        let db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        db.pragma_update(None, "query_only", true)?;
+        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version != SCHEMA_VERSION {
+            bail!("the timeline is from another version of Fernback. It will be rebuilt by the next backup");
+        }
+        Ok(Self { db })
+    }
+
     pub fn clear(&mut self) -> Result<()> {
         let tx = self.db.transaction()?;
         tx.execute_batch(
@@ -246,6 +261,13 @@ impl Catalog {
     pub fn snapshots(&self) -> Result<Vec<Point>> {
         let mut query = self.db.prepare("SELECT id, time_ns FROM snapshots ORDER BY seq")?;
         let rows = query.query_map([], |r| Ok(Point { id: r.get(0)?, time_ns: r.get(1)? }))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// As `snapshots`, and whether each one is a full backup.
+    pub fn snapshots_with_kind(&self) -> Result<Vec<(Point, bool)>> {
+        let mut query = self.db.prepare("SELECT id, time_ns, full FROM snapshots ORDER BY seq")?;
+        let rows = query.query_map([], |r| Ok((Point { id: r.get(0)?, time_ns: r.get(1)? }, r.get(2)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 

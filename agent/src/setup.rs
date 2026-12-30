@@ -1,0 +1,118 @@
+//! Sets up a backup, and changes its settings.
+
+use crate::app::{DEFAULT_EXCLUDES, Profile, save_profile, write_json};
+use crate::engine::{Engine, Password, Restic};
+use crate::plan::is_excluded;
+use anyhow::{Context, Result, bail};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+pub fn is_set_up(home: &Path) -> bool {
+    home.join("profile.json").exists()
+}
+
+/// The engine for a backup. FERNBACK_PASSWORD wins over the password file.
+pub fn engine(binary: &Path, home: &Path, profile: &Profile) -> Result<Restic> {
+    let password = match (std::env::var("FERNBACK_PASSWORD"), &profile.password_file) {
+        (Ok(value), _) if !value.is_empty() => Password::Value(value),
+        (_, Some(file)) => Password::File(file.clone()),
+        _ => bail!("set FERNBACK_PASSWORD, or run init with --password-file"),
+    };
+    Ok(Restic { binary: binary.to_owned(), repo: profile.repo.clone(), cache: home.join("cache"), password })
+}
+
+/// `known` sources may be missing for now, such as on an unplugged drive.
+fn check_sources(sources: &[PathBuf], known: &[PathBuf], repo: &Path, excludes: &[String]) -> Result<Vec<PathBuf>> {
+    if sources.is_empty() {
+        bail!("choose at least one folder to back up");
+    }
+    let mut checked = Vec::new();
+    for source in sources {
+        let real = match source.canonicalize() {
+            Ok(real) => real,
+            Err(_) if known.contains(source) => source.clone(),
+            Err(error) => return Err(error).with_context(|| format!("can't find {}", source.display())),
+        };
+        if real.starts_with(repo) {
+            bail!("{} is inside the backup folder", source.display());
+        }
+        if is_excluded(&real, excludes) {
+            bail!("{} is inside a folder that Fernback skips", source.display());
+        }
+        if !checked.contains(&real) {
+            checked.push(real);
+        }
+    }
+    Ok(checked)
+}
+
+/// Creates a backup in `repo`. `home` must exist.
+pub fn set_up(
+    binary: &Path,
+    home: &Path,
+    repo: &Path,
+    sources: &[PathBuf],
+    password_file: Option<PathBuf>,
+) -> Result<()> {
+    if is_set_up(home) {
+        bail!("a backup is already set up in {}", home.display());
+    }
+    let excludes: Vec<_> = DEFAULT_EXCLUDES.iter().map(|s| s.to_string()).collect();
+    // Check the sources before creating anything.
+    check_sources(sources, &[], repo, &excludes)?;
+    fs::create_dir_all(repo).with_context(|| format!("can't create {}", repo.display()))?;
+    let repo = repo.canonicalize()?;
+    let sources = check_sources(sources, &[], &repo, &excludes)?;
+    let password_file = password_file.map(|p| p.canonicalize()).transpose().context("can't read the password file")?;
+    let profile = Profile { repo, sources, excludes, password_file };
+    engine(binary, home, &profile)?.init()?;
+    save_profile(home, &profile)
+}
+
+/// As `set_up`, but keeps the password in a file only the user can read.
+pub fn set_up_with_password(
+    binary: &Path,
+    home: &Path,
+    repo: &Path,
+    sources: &[PathBuf],
+    password: &str,
+) -> Result<()> {
+    if is_set_up(home) {
+        bail!("a backup is already set up in {}", home.display());
+    }
+    if password.is_empty() {
+        bail!("choose a password");
+    }
+    // Restic trims password files, so these would stop the password from working outside Fernback.
+    if password.trim() != password || password.contains(['\n', '\r']) {
+        bail!("the password can't start or end with a space, or have line breaks");
+    }
+    let file = home.join("password");
+    let mut private = tempfile::NamedTempFile::new_in(home)?;
+    private.write_all(password.as_bytes())?;
+    private.as_file().sync_all()?;
+    private.persist(&file)?;
+    let result = set_up(binary, home, repo, sources, Some(file.clone()));
+    if result.is_err() {
+        fs::remove_file(&file)?;
+    }
+    result
+}
+
+pub fn change_settings(home: &Path, sources: &[PathBuf], excludes: Vec<String>) -> Result<()> {
+    let mut profile = crate::app::load_profile(home)?;
+    let excludes: Vec<_> = excludes.iter().map(|e| e.trim().trim_matches('/').to_owned()).collect();
+    if excludes.iter().any(String::is_empty) {
+        bail!("a skipped name can't be empty");
+    }
+    // Small backups match whole names only, so a pattern would work in some backups and not in others.
+    if let Some(pattern) = excludes.iter().find(|e| e.contains(['*', '?', '[', '\\'])) {
+        bail!(
+            "{pattern} can't be skipped, because patterns aren't supported yet. Use a whole name, such as node_modules"
+        );
+    }
+    profile.sources = check_sources(sources, &profile.sources, &profile.repo, &excludes)?;
+    profile.excludes = excludes;
+    write_json(&home.join("profile.json"), &profile)
+}

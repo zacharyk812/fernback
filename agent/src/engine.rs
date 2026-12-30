@@ -18,6 +18,18 @@ const MAX_REPACK: &str = "20G";
 /// Restic's exit code when another restic, running or crashed, has locked the backup.
 const LOCKED: i32 = 11;
 
+/// Another Fernback, or restic, is using this backup right now.
+#[derive(Debug)]
+pub struct Busy;
+
+impl std::fmt::Display for Busy {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("Fernback is already busy with this backup. Try again in a moment")
+    }
+}
+
+impl std::error::Error for Busy {}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     File,
@@ -224,7 +236,10 @@ impl Restic {
         let mut unlock = self.command();
         unlock.arg("unlock");
         self.run_once(&mut unlock, &mut |_| Ok(()))?;
-        self.run_once(&mut cmd, each)
+        match self.run_once(&mut cmd, each)? {
+            (LOCKED, _) => Err(Busy.into()),
+            result => Ok(result),
+        }
     }
 
     fn run_once(&self, cmd: &mut Command, each: &mut dyn FnMut(&str) -> Result<()>) -> Result<(i32, String)> {

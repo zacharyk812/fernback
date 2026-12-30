@@ -63,6 +63,8 @@ cargo run --release --example timeline_bench    # 500,000 files, 300 snapshots
 | `plan.rs` | Turns those changes into what a small backup must hold |
 | `cleanup.rs` | Chooses which old backups to delete |
 | `service.rs` | The background agent: when to work, and how it went |
+| `api.rs` | Answers the apps, as described in [docs/api.md](../docs/api.md) |
+| `setup.rs` | Creates a backup and changes its settings |
 | `launchd.rs` | Starts the agent at login on Mac |
 | `app.rs` | Backup, restore, proof, and keeping the timeline in step |
 
@@ -84,8 +86,12 @@ If anything is uncertain, Fernback falls back to a full backup. **To restore wit
 - Each backup folder is for one computer only
 - `fernback status` shows only the agent's work, not backups you start yourself
 
+- A password set in an app is kept in a file that only you can read. It isn't in the Mac's keychain yet
+
 ## Not done yet
 
+- Apps can't connect to the agent on Windows
+- An existing backup can't be added to a new computer yet. Until then, use restic to restore it there
 - No notifications. Problems only show in `fernback status`
 - Old backups aren't deleted early when the drive is nearly full
 - Unusually large changes, such as ransomware, don't pause cleanup yet

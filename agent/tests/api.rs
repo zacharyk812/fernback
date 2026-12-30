@@ -1,0 +1,232 @@
+//! Drives the real agent the way an app would. Needs restic, as end_to_end.rs does.
+#![cfg(unix)]
+
+use serde_json::{Value, json};
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+struct Agent {
+    temp: tempfile::TempDir,
+    process: Child,
+}
+
+impl Agent {
+    fn start() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        fs::create_dir(temp.path().join("files")).unwrap();
+        fs::write(temp.path().join("files/notes.txt"), "one").unwrap();
+        let process = Self::spawn(&temp);
+        let agent = Self { temp, process };
+        agent.connect();
+        agent
+    }
+    fn spawn(temp: &tempfile::TempDir) -> Child {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_fernback"));
+        command.args(["agent", "run"]).env("FERNBACK_HOME", temp.path().join("home")).env_remove("FERNBACK_PASSWORD");
+        command.stderr(Stdio::null()).spawn().unwrap()
+    }
+    fn restart(&mut self) {
+        self.process.kill().unwrap();
+        self.process.wait().unwrap();
+        self.process = Self::spawn(&self.temp);
+        self.connect();
+    }
+    fn path(&self, name: &str) -> PathBuf {
+        self.temp.path().canonicalize().unwrap().join(name)
+    }
+    fn connect(&self) -> App {
+        let started = Instant::now();
+        loop {
+            if let Ok(stream) = UnixStream::connect(self.temp.path().join("home/agent.sock")) {
+                stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+                return App(BufReader::new(stream));
+            }
+            assert!(started.elapsed() < Duration::from_secs(20), "the agent didn't start");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    fn set_up(&self) -> App {
+        let mut app = self.connect();
+        let params =
+            json!({"repo": self.path("drive/Fernback"), "sources": [self.path("files")], "password": "pass word"});
+        let status = app.ok("setup", params);
+        assert_eq!(status["isSetUp"], true);
+        self.wait_until("the first backup", |s| s["phase"] == "idle" && !s["lastCleanup"].is_null());
+        app
+    }
+    fn wait_until(&self, what: &str, is_done: impl Fn(&Value) -> bool) -> Value {
+        let mut app = self.connect();
+        let mut status = app.ok("subscribe", Value::Null);
+        while !is_done(&status) {
+            let next = app.read();
+            assert_eq!(next["method"], "status", "waiting for {what}");
+            status = next["params"].clone();
+        }
+        status
+    }
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+struct App(BufReader<UnixStream>);
+
+impl App {
+    fn read(&mut self) -> Value {
+        let mut line = String::new();
+        self.0.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+    fn send(&mut self, text: &str) -> Value {
+        self.0.get_mut().write_all(format!("{text}\n").as_bytes()).unwrap();
+        self.read()
+    }
+    fn call(&mut self, method: &str, params: Value) -> Value {
+        self.send(&json!({"jsonrpc": "2.0", "id": 7, "method": method, "params": params}).to_string())
+    }
+    fn ok(&mut self, method: &str, params: Value) -> Value {
+        let reply = self.call(method, params);
+        assert!(reply["error"].is_null(), "{method}: {reply}");
+        assert_eq!(reply["id"], 7);
+        reply["result"].clone()
+    }
+    fn error(&mut self, method: &str, params: Value) -> (i64, String) {
+        let reply = self.call(method, params);
+        (reply["error"]["code"].as_i64().expect("no error"), reply["error"]["message"].as_str().unwrap().to_owned())
+    }
+}
+
+#[test]
+fn an_app_can_set_up_back_up_browse_and_restore() {
+    let mut agent = Agent::start();
+    let mut app = agent.set_up();
+    let status = app.ok("status", Value::Null);
+    assert_eq!(
+        (&status["isConnected"], &status["problems"], &status["provenFiles"]),
+        (&json!(true), &json!([]), &json!(1))
+    );
+    assert!(status["driveTotal"].as_u64() >= status["driveFree"].as_u64() && status["driveFree"].as_u64() > Some(0));
+    assert!(status["nextBackup"].as_u64() > status["lastBackup"].as_u64());
+
+    fs::write(agent.path("files/notes.txt"), "version two").unwrap();
+    app.ok("backup", Value::Null);
+    let notes = agent.path("files/notes.txt");
+    let started = Instant::now();
+    let versions = loop {
+        let versions = app.ok("history", json!({"path": notes}));
+        if versions.as_array().unwrap().len() == 2 {
+            break versions;
+        }
+        assert!(started.elapsed() < Duration::from_secs(60), "the backup never came");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!((&versions[0]["size"], &versions[0]["isCurrent"]), (&json!(11), &json!(true)));
+    assert_eq!(
+        (&versions[1]["size"], &versions[1]["isCurrent"], &versions[1]["kind"]),
+        (&json!(3), &json!(false), &json!("file"))
+    );
+
+    let old = json!({"path": notes, "snapshot": versions[1]["snapshot"], "target": agent.path("out")});
+    let restored = app.ok("restore", old)["path"].as_str().unwrap().to_owned();
+    assert_eq!(fs::read_to_string(restored).unwrap(), "one");
+
+    let snapshots = app.ok("snapshots", Value::Null);
+    assert_eq!((snapshots.as_array().unwrap().len(), &snapshots[0]["isFull"]), (2, &json!(true)));
+    let listed = app.ok("list", json!({"path": agent.path("files"), "snapshot": snapshots[0]["id"]}));
+    assert_eq!((&listed[0]["name"], &listed[0]["size"]), (&json!("notes.txt"), &json!(3)));
+    assert_eq!(app.ok("search", json!({"text": "note", "limit": 5}))[0]["path"], json!(notes));
+
+    // A restart keeps everything.
+    agent.restart();
+    let again = agent.connect().ok("status", Value::Null);
+    assert_eq!((&again["isSetUp"], again["lastBackup"].is_null()), (&json!(true), false));
+}
+
+#[test]
+fn a_test_can_be_asked_for_between_backups() {
+    let agent = Agent::start();
+    let mut app = agent.set_up();
+    let before = app.ok("status", Value::Null);
+    fs::write(agent.path("files/more.txt"), "more").unwrap();
+    std::thread::sleep(Duration::from_millis(1100));
+    app.ok("test", Value::Null);
+    let after = agent
+        .wait_until("the test", |s| s["phase"] == "idle" && s["lastProof"].as_u64() > before["lastProof"].as_u64());
+    assert_eq!(after["lastBackup"], before["lastBackup"], "a test must not count as a backup");
+}
+
+#[test]
+fn settings_change_what_is_backed_up() {
+    let agent = Agent::start();
+    let mut app = agent.set_up();
+    fs::create_dir(agent.path("more")).unwrap();
+    fs::write(agent.path("more/extra.txt"), "extra").unwrap();
+    let sources = json!([agent.path("files"), agent.path("more")]);
+    let status = app.ok("settings", json!({"sources": sources, "excludes": ["cache", "Library/Logs"]}));
+    assert_eq!((&status["sources"], &status["excludes"]), (&sources, &json!(["cache", "Library/Logs"])));
+    let started = Instant::now();
+    while app.ok("search", json!({"text": "extra", "limit": 5})) == json!([]) {
+        assert!(started.elapsed() < Duration::from_secs(60), "the new folder was never backed up");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    for bad in [json!([]), json!([agent.path("nowhere")]), json!([agent.path("drive/Fernback")])] {
+        assert_eq!(app.error("settings", json!({"sources": bad, "excludes": []})).0, -32000);
+    }
+    assert!(app.error("settings", json!({"sources": sources, "excludes": ["*.tmp"]})).1.contains("patterns"));
+    assert_eq!(app.ok("status", Value::Null)["sources"], sources, "a bad change was saved");
+}
+
+#[test]
+fn setup_mistakes_leave_nothing_behind() {
+    let agent = Agent::start();
+    let mut app = agent.connect();
+    let status = app.ok("status", Value::Null);
+    assert_eq!((&status["isSetUp"], &status["problems"]), (&json!(false), &json!([])));
+    assert_eq!(app.error("snapshots", Value::Null).0, -32002);
+    let files = agent.path("files");
+    let repo = agent.path("drive/Fernback");
+    for (repo, source, password) in [
+        (&repo, &files, ""),
+        (&repo, &files, " padded "),
+        (&repo, &agent.path("nowhere"), "fine"),
+        (&files, &files, "fine"),
+    ] {
+        let (code, message) = app.error("setup", json!({"repo": repo, "sources": [source], "password": password}));
+        assert_eq!(code, -32000, "{message}");
+        assert!(!agent.path("home/password").exists() && !agent.path("home/profile.json").exists());
+    }
+    assert!(!repo.exists(), "a failed setup made the backup folder");
+    // The password must not come back in errors.
+    let (code, message) = app.error("setup", json!({"password": "hunter2", "sources": "wrong"}));
+    assert_eq!(code, -32602);
+    assert!(!message.contains("hunter2"));
+}
+
+#[test]
+fn only_the_user_can_connect_and_nonsense_is_survived() {
+    let agent = Agent::start();
+    let mode = |name: &str| fs::metadata(agent.path(name)).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode("home/agent.sock"), 0o600);
+    let mut app = agent.set_up();
+    assert_eq!(mode("home/password"), 0o600);
+    assert_eq!(app.send("nonsense")["error"]["code"], -32700);
+    assert_eq!(app.send("{\"id\": 1}")["error"]["code"], -32600);
+    assert_eq!(app.error("explode", Value::Null).0, -32601);
+    assert_eq!(app.error("list", json!({"nope": 1})).0, -32602);
+    assert_eq!(app.error("restore", json!({"path": "/x", "target": "relative"})).0, -32602);
+    assert_eq!(app.error("list", json!({"path": "/", "snapshot": "ffffffff"})).0, -32000);
+    // Closing in the middle of a request must not hurt anyone else.
+    let mut rude = agent.connect();
+    rude.0.get_mut().write_all(b"{\"id\": 1, \"meth").unwrap();
+    drop(rude);
+    assert_eq!(app.ok("status", Value::Null)["isSetUp"], true);
+}
