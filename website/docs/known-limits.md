@@ -12,7 +12,6 @@ Fernback is a prototype, and these are the gaps we know about.
 ## Restoring
 
 - On Mac, access control lists, hidden flags, and creation dates don't come back
-- An existing backup can't be added to a new computer yet. Until then, [use restic](/docs/without-fernback/)
 
 ## Testing
 

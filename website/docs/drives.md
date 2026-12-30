@@ -14,6 +14,10 @@ If you back up a folder on a second drive and that drive is unplugged, the rest 
 
 New backups fail and tell you why. Older ones stay intact. Fernback doesn't yet delete old backups early to make room, so you would need a bigger drive or fewer folders.
 
+## Moving to a new computer
+
+Install Fernback on the new computer, choose the folder that holds your backup, and enter its password. Fernback carries on from there, and your old versions stay available. Stop using that backup on the old computer first.
+
 ## One drive, two computers
 
 Give each computer its own backup folder. Two computers can't share one.
