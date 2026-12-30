@@ -26,7 +26,9 @@ jobs:
       - run: rustup update stable && rustup default stable && rustup component add clippy rustfmt
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: echo "FERNBACK_RESTIC=$(../scripts/fetch-restic.sh)" >> "$GITHUB_ENV"
+      - run: |
+          restic="$(../scripts/fetch-restic.sh)"
+          echo "FERNBACK_RESTIC=$restic" >> "$GITHUB_ENV"
         shell: bash
       - run: cargo test --locked --no-fail-fast
       - run: tests/start_at_login.sh

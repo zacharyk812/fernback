@@ -15,7 +15,8 @@ temp="$(mktemp -d)"
 trap 'rm -rf "$temp"' EXIT
 case "$name" in windows*) kind=zip ;; *) kind=bz2 ;; esac
 curl -fsSL -o "$temp/restic.$kind" "https://github.com/restic/restic/releases/download/v$version/restic_${version}_$name.$kind"
-echo "$sum  $temp/restic.$kind" | shasum -a 256 -c - >/dev/null || { echo "Checksum mismatch, not installed." >&2; exit 1; }
+if command -v sha256sum >/dev/null; then check="sha256sum"; else check="shasum -a 256"; fi
+[ "$($check < "$temp/restic.$kind" | cut -c1-64)" = "$sum" ] || { echo "Checksum mismatch, not installed." >&2; exit 1; }
 if [ "$kind" = zip ]; then
   unzip -q "$temp/restic.zip" -d "$temp"
   mv "$temp/restic_${version}_$name.exe" "$vendor/restic.exe"
