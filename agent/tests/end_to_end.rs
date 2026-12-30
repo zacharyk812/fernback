@@ -932,6 +932,8 @@ fn recovers_from_the_lock_a_crash_leaves_behind() {
     }
     crashed.kill().unwrap();
     crashed.wait().unwrap();
+    // To Windows, a process exists for as long as anyone holds on to it.
+    drop(crashed);
     assert!(is_locked(), "the test should leave a lock behind");
     app.free_space().unwrap();
     assert!(!is_locked());

@@ -266,9 +266,15 @@ pub(crate) fn drive_space(path: &Path) -> Option<(u64, u64)> {
     Some((stats.f_bavail * stats.f_frsize, stats.f_blocks * stats.f_frsize))
 }
 
-#[cfg(not(unix))]
-pub(crate) fn drive_space(_: &Path) -> Option<(u64, u64)> {
-    None
+#[cfg(windows)]
+pub(crate) fn drive_space(path: &Path) -> Option<(u64, u64)> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let (mut free, mut total) = (0, 0);
+    // SAFETY: `path` ends with a zero, and everything outlives the call.
+    let found = unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut free, &mut total, std::ptr::null_mut()) };
+    (found != 0).then_some((free, total))
 }
 
 fn is_full_due(state: &State) -> bool {
