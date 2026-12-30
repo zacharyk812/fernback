@@ -18,7 +18,8 @@ curl -fsSL -o "$temp/restic.$kind" "https://github.com/restic/restic/releases/do
 if command -v sha256sum >/dev/null; then check="sha256sum"; else check="shasum -a 256"; fi
 [ "$($check < "$temp/restic.$kind" | cut -c1-64)" = "$sum" ] || { echo "Checksum mismatch, not installed." >&2; exit 1; }
 if [ "$kind" = zip ]; then
-  unzip -q "$temp/restic.zip" -d "$temp"
+  # Git's shell has no unzip, but Windows' own tar reads zip files.
+  "$(cygpath "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -w "$temp/restic.zip")" -C "$(cygpath -w "$temp")"
   mv "$temp/restic_${version}_$name.exe" "$vendor/restic.exe"
   cygpath -m "$vendor/restic.exe"
   exit

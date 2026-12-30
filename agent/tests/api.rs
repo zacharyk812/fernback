@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 #[cfg(unix)]
@@ -337,6 +337,7 @@ fn the_password_the_user_chose_is_the_one_that_opens_the_backup() {
     agent.process.wait().unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_fernback"));
     command.args(["agent", "run"]).env("FERNBACK_HOME", agent.path("home")).env("FERNBACK_PASSWORD", "from the shell");
+    command.env("FERNBACK_PIPE", Agent::pipe(&agent.temp));
     agent.process = command.stderr(Stdio::null()).spawn().unwrap();
     agent.set_up();
     assert!(!restic(&agent, "from the shell") && restic(&agent, "pass word"), "the chosen password doesn't work");
@@ -354,11 +355,12 @@ fn an_app_that_paused_gets_whole_messages_or_a_closed_connection() {
     status["unreadable"] = (0..2000).map(|n| format!("/Users/ana/Library/Mail/{n}: can't be read")).collect();
     fs::write(&file, status.to_string()).unwrap();
     std::thread::sleep(Duration::from_secs(18));
-    app.0.get_mut().write_all(b"{\"id\": 8, \"method\": \"status\"}\n").unwrap();
+    // This fails if the connection is already closed.
+    let _ = app.0.get_mut().write_all(b"{\"id\": 8, \"method\": \"status\"}\n");
     loop {
         let mut line = String::new();
-        // Nothing means the connection was closed, so the app knows to connect again.
-        if app.0.read_line(&mut line).unwrap() == 0 {
+        // If the connection ends, even halfway through a line, the app knows to connect again.
+        if app.0.read_line(&mut line).is_err() || !line.ends_with('\n') {
             return;
         }
         let Ok(message) = serde_json::from_str::<Value>(&line) else {

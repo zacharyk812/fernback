@@ -3,7 +3,9 @@
 #[cfg(unix)]
 use fernback_agent::app::BackupReport;
 use fernback_agent::app::{App, BackupKind, Profile, snapshot_path};
-use fernback_agent::engine::{BackupOutcome, Diff, Engine, Kind, Label, Node, Partial, Password, Restic, Snapshot};
+#[cfg(target_os = "macos")]
+use fernback_agent::engine::Partial;
+use fernback_agent::engine::{BackupOutcome, Diff, Engine, Kind, Label, Node, Password, Restic, Snapshot};
 use fernback_agent::service::{Conditions, Phase, Power, Service, problems};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};

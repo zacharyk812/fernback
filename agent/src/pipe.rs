@@ -4,7 +4,7 @@ use super::*;
 use anyhow::bail;
 use std::ffi::c_void;
 use std::ptr::null_mut;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, WriteHalf};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
@@ -123,14 +123,34 @@ async fn talk(hub: Arc<Hub>, pipe: NamedPipeServer) -> Result<()> {
     let (reader, writer) = tokio::io::split(pipe);
     let mut reader = BufReader::new(reader);
     let writer = Arc::new(Writer::new(writer));
-    let mut changes: Option<tokio::task::JoinHandle<_>> = None;
+    let mut changes: Option<tokio::task::JoinHandle<Result<()>>> = None;
+    // The pipe closes once both ends of it are dropped, so the other task must never outlive this one.
+    let result = answer_all(&hub, &mut reader, &writer, &mut changes).await;
+    if let Some(changes) = changes {
+        changes.abort();
+    }
+    result
+}
+
+async fn answer_all(
+    hub: &Arc<Hub>,
+    reader: &mut BufReader<ReadHalf<NamedPipeServer>>,
+    writer: &Arc<Writer>,
+    changes: &mut Option<tokio::task::JoinHandle<Result<()>>>,
+) -> Result<()> {
     loop {
         let mut line = String::new();
-        let read = (&mut reader).take(MAX_REQUEST).read_line(&mut line).await;
-        if !read.is_ok_and(|size| size > 0) {
-            if let Some(changes) = changes {
-                changes.abort();
-            }
+        let mut limited = (&mut *reader).take(MAX_REQUEST);
+        let read = limited.read_line(&mut line);
+        let size = match changes.as_mut() {
+            // After a failed write, half a line may be sent. Closing tells the app to connect again.
+            Some(changes) => tokio::select! {
+                size = read => size?,
+                _ = changes => bail!("status changes can't be sent any more"),
+            },
+            None => read.await?,
+        };
+        if size == 0 {
             return Ok(());
         }
         if line.trim().is_empty() {
@@ -139,10 +159,10 @@ async fn talk(hub: Arc<Hub>, pipe: NamedPipeServer) -> Result<()> {
         let asked = hub.clone();
         let (reply, subscribe) = tokio::task::spawn_blocking(move || asked.answer(&line)).await?;
         let Some(reply) = reply else { continue };
-        send(&writer, &reply).await?;
+        send(writer, &reply).await?;
         if subscribe && changes.is_none() {
             let last = reply["result"].clone();
-            changes = Some(tokio::spawn(send_changes(hub.clone(), writer.clone(), last)));
+            *changes = Some(tokio::spawn(send_changes(hub.clone(), writer.clone(), last)));
         }
     }
 }
