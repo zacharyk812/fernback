@@ -2,7 +2,7 @@ import SwiftUI
 
 extension Color {
     /// Fernback's own green, for the emblem. Controls use the accent color, which the user can change.
-    static let fern = Color("AccentColor")
+    static let fern = Color("Fern")
 }
 
 enum Links {

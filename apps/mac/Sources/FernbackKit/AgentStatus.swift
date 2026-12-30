@@ -25,6 +25,18 @@ public struct AgentStatus: Decodable, Sendable, Equatable {
         }
     }
 
+    public struct Problem: Decodable, Sendable, Hashable {
+        /// Stays the same, so advice can depend on it.
+        public var code: String
+        /// Written for the user.
+        public var message: String
+
+        public init(code: String, message: String) {
+            self.code = code
+            self.message = message
+        }
+    }
+
     public var apiVersion = 1
     public var isSetUp = false
     public var phase = Phase.idle
@@ -45,7 +57,7 @@ public struct AgentStatus: Decodable, Sendable, Equatable {
     public var unreadable: [String] = []
     public var warnings: [String] = []
     public var lastCleanup: Date?
-    public var problems: [String] = []
+    public var problems: [Problem] = []
 
     public init() {}
 
@@ -80,6 +92,6 @@ public struct AgentStatus: Decodable, Sendable, Equatable {
         warnings = try values.decodeIfPresent([String].self, forKey: .warnings) ?? []
         lastCleanup = try values.decodeIfPresent(Date.self, forKey: .lastCleanup)
         // Required: without it, "protected" could be wrong.
-        problems = try values.decode([String].self, forKey: .problems)
+        problems = try values.decode([Problem].self, forKey: .problems)
     }
 }

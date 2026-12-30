@@ -98,16 +98,9 @@ struct RealAgentTests {
         #expect(refusal?.isExistingBackup == true)
         await #expect(throws: AgentError.self) { try await setUp("wrong", useExisting: true) }
         #expect(try await setUp("test password", useExisting: true).isSetUp)
-        // The old timeline appears without waiting for a new backup.
-        // At first, the agent may still say there are no backups.
-        var snapshots: [Snapshot] = []
-        while snapshots.isEmpty {
-            do {
-                snapshots = try await whenReady(retryAfter: .milliseconds(100)) { try await client.snapshots() }
-            } catch AgentError.refused {
-                try await Task.sleep(for: .milliseconds(20))
-            }
-        }
+        // Like the app, ask once the first backup has begun. The old timeline is there before it's done.
+        _ = try await status(client) { $0.phase.isWorking || $0.lastBackup != nil }
+        let snapshots = try await whenReady(retryAfter: .milliseconds(100)) { try await client.snapshots() }
         #expect(snapshots.count > 1)
         #expect(try await client.history(of: files.appending(path: "note.txt").path).count == 2)
     }

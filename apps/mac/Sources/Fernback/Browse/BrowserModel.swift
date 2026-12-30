@@ -119,16 +119,8 @@ final class BrowserModel {
 
     var place: Place { Place(folder: folder, snapshotID: snapshotID, latestID: snapshots.last?.id) }
 
-    /// Before the first backup, the agent answers with an error. An existing backup from another
-    /// computer may already have a timeline, though, so keep asking.
-    func loadSnapshots(hasBackups: Bool = true) async {
-        var answer = await load { try await $0.snapshots() }
-        while answer == nil, !hasBackups, !Task.isCancelled {
-            problem = nil
-            guard (try? await Task.sleep(for: .seconds(2))) != nil else { return }
-            answer = await load { try await $0.snapshots() }
-        }
-        guard let loaded = answer else { return }
+    func loadSnapshots() async {
+        guard let loaded = await load({ try await $0.snapshots() }) else { return }
         snapshots = loaded
         // A backup on screen may have been cleaned up.
         if let snapshotID, !loaded.contains(where: { $0.id == snapshotID }) { self.snapshotID = nil }

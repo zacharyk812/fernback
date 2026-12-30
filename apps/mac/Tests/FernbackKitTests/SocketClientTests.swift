@@ -8,7 +8,7 @@ private let statusJSON = """
     "driveFree":812000000000,"driveTotal":2000000000000,"sources":["/Users/ana"],"excludes":["node_modules"],\
     "lastBackup":1798660000,"nextBackup":null,"lastAttempt":1798660000,"failures":0,"error":null,\
     "lastProof":1798660000,"provenFiles":50,"proofFailures":[{"path":"/Users/ana/x","error":"was not restored"}],\
-    "unreadable":[],"warnings":[],"lastCleanup":null,"problems":["No backup for 3 days"],"future":{"a":1}}
+    "unreadable":[],"warnings":[],"lastCleanup":null,"problems":[{"code":"no_recent_backup","message":"No backup for 3 days"}],"future":{"a":1}}
     """
 
 private func result(_ json: String) -> [String] { [#"{"jsonrpc":"2.0","id":1,"result":\#(json)}"#] }
@@ -27,6 +27,7 @@ struct SocketClientTests {
         #expect(first.phase == .idle)
         #expect(first.lastBackup == Date(timeIntervalSince1970: 1_798_660_000))
         #expect(first.nextBackup == nil)
+        #expect(first.problems == [.init(code: "no_recent_backup", message: "No backup for 3 days")])
         #expect(first.proofFailures == [.init(path: "/Users/ana/x", error: "was not restored")])
         #expect(try await updates.next()?.phase == .backingUp)
     }

@@ -2,9 +2,7 @@ import FernbackKit
 import SwiftUI
 
 struct AppCommands: Commands {
-    @Bindable var model: AppModel
-    @AppStorage(Preference.timelineLayout) private var layout = TimelineLayout.strip
-    @AppStorage(Preference.showsDevelopMenu) private var showsDevelopMenu = false
+    let model: AppModel
 
     private var browser: BrowserModel { model.browser }
     private var isBrowsing: Bool { model.status != nil && model.section != .overview }
@@ -63,15 +61,6 @@ struct AppCommands: Commands {
                 .disabled(!isBrowsing || !browser.canStep(1))
             Button("Latest Backup") { browser.snapshotID = nil }
                 .disabled(!isBrowsing || browser.snapshotID == nil)
-        }
-
-        if showsDevelopMenu || LaunchOptions.current.isDeveloper {
-            CommandMenu("Develop") {
-                Picker("Timeline Layout", selection: $layout) {
-                    ForEach(TimelineLayout.allCases) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.inline)
-            }
         }
 
         CommandGroup(replacing: .help) {

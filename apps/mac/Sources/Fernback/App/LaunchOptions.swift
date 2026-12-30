@@ -11,7 +11,6 @@ struct LaunchOptions {
     }
 
     var mode: Mode
-    var isDeveloper: Bool
     var renderFolder: URL?
 
     static let current = LaunchOptions(
@@ -27,7 +26,6 @@ struct LaunchOptions {
         } else {
             mode = .bundled
         }
-        isDeveloper = arguments.contains("--developer")
         if let index = arguments.firstIndex(of: "--render"), index + 1 < arguments.count {
             renderFolder = URL(filePath: arguments[index + 1])
         }

@@ -36,13 +36,14 @@ struct AppModelTests {
         let suite = "fernback-tests"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
-        var posts: [[String]] = []
+        let problem = AgentStatus.Problem(code: "a", message: "A")
+        var posts: [[AgentStatus.Problem]] = []
         for _ in 0..<2 {
             let notifier = Notifier(isEnabled: true, defaults: defaults) { posts.append($0) }
-            notifier.announce(["A"])
-            notifier.announce(["A"])
+            notifier.announce([problem])
+            notifier.announce([problem])
         }
-        #expect(posts == [["A"]])
+        #expect(posts == [[problem]])
     }
 
     private func wait(until isDone: () -> Bool) async throws {

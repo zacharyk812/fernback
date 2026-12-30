@@ -38,7 +38,6 @@ enum ScreenRenderer {
 
         let suite = "fernback-render-\(screen.name)"
         let defaults = UserDefaults(suiteName: suite)!
-        defaults.set(screen.layout.rawValue, forKey: Preference.timelineLayout)
         defer { defaults.removePersistentDomain(forName: suite) }
         let view = screen.view(model).environment(model).defaultAppStorage(defaults)
             .environment(\.controlActiveState, .key)
@@ -100,7 +99,6 @@ private struct Screen {
     var name: String
     var scenario = DemoClient.Scenario.healthy
     var size = CGSize(width: 1100, height: 700)
-    var layout = TimelineLayout.strip
     var fitsContent = false
     var prepare: (AppModel) -> Void = { _ in }
     var view: (AppModel) -> AnyView = { _ in AnyView(MainView()) }
@@ -110,8 +108,7 @@ private struct Screen {
         Screen(name: "overview-backing-up", scenario: .working),
         Screen(name: "overview-problems", scenario: .problems),
         Screen(name: "overview-unplugged", scenario: .unplugged),
-        Screen(name: "browse-strip", prepare: { browse($0) }),
-        Screen(name: "browse-dates", layout: .dates, prepare: { browse($0) }),
+        Screen(name: "browse", prepare: { browse($0) }),
         Screen(name: "browse-preparing", scenario: .preparing, prepare: { $0.open(.folder(DemoFile.sources[0])) }),
         Screen(name: "search", prepare: { $0.browser.searchText = "chapter" }),
         Screen(name: "agent-off", scenario: .stopped),

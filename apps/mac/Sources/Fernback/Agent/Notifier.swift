@@ -7,12 +7,12 @@ final class Notifier {
     private static let key = "knownProblems"
     private let isEnabled: Bool
     private let defaults: UserDefaults
-    private let post: @MainActor ([String]) -> Void
+    private let post: @MainActor ([AgentStatus.Problem]) -> Void
     private var tracker: ProblemTracker
 
     init(
         isEnabled: Bool, defaults: UserDefaults = .standard,
-        post: @escaping @MainActor ([String]) -> Void = Notifier.notify
+        post: @escaping @MainActor ([AgentStatus.Problem]) -> Void = Notifier.notify
     ) {
         self.isEnabled = isEnabled
         self.defaults = defaults
@@ -21,7 +21,7 @@ final class Notifier {
             ?? ProblemTracker()
     }
 
-    func announce(_ problems: [String]) {
+    func announce(_ problems: [AgentStatus.Problem]) {
         guard isEnabled else { return }
         let before = tracker
         let new = tracker.newProblems(in: problems)
@@ -38,11 +38,11 @@ final class Notifier {
     /// Notifications need a real app, not a bare program or a test.
     private static var isAvailable: Bool { Bundle.main.bundlePath.hasSuffix(".app") }
 
-    static func notify(_ problems: [String]) {
+    static func notify(_ problems: [AgentStatus.Problem]) {
         guard isAvailable else { return }
         let content = UNMutableNotificationContent()
         content.title = "Your Backup Needs Attention"
-        content.body = problems.map { $0.hasSuffix(".") ? $0 : $0 + "." }.joined(separator: " ")
+        content.body = problems.map(\.message).map { $0.hasSuffix(".") ? $0 : $0 + "." }.joined(separator: " ")
         content.sound = .default
         UNUserNotificationCenter.current().add(
             UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)

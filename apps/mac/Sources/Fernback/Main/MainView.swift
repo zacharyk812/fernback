@@ -65,9 +65,8 @@ private struct BackupWindow: View {
         }
         .searchable(text: $browser.searchText, isPresented: $browser.isSearchFieldActive, prompt: "Search All Backups")
         .quickLookPreview($restorer.previewed)
-        .task(id: model.status?.lastBackup) {
-            await browser.loadSnapshots(hasBackups: model.status?.lastBackup != nil)
-        }
+        // An existing backup's timeline can appear before the first backup from this Mac is done.
+        .task(id: [model.status?.lastBackup as AnyHashable?, model.status?.phase]) { await browser.loadSnapshots() }
         .task(id: browser.searchText) { await browser.search() }
         .onChange(of: browser.isSearching) { browser.selection = [] }
     }
@@ -107,7 +106,7 @@ private struct Sidebar: View {
 
     var body: some View {
         List(selection: selection) {
-            Label("Overview", systemImage: "leaf").tag(AppModel.Section.overview)
+            Label { Text("Overview") } icon: { Image(nsImage: .frond(size: 16)) }.tag(AppModel.Section.overview)
             Section("Backed Up") {
                 ForEach(model.browser.roots, id: \.self) { path in
                     Label(path.lastPathName, systemImage: symbol(for: path))

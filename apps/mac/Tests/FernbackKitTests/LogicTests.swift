@@ -20,80 +20,61 @@ struct HealthTests {
         #expect(Health(status { $0.lastBackup = now.addingTimeInterval(-86_400) }, now: now) == .noRecentBackup)
         #expect(Health(status { $0.lastBackup = now.addingTimeInterval(9_000) }, now: now) == .noRecentBackup)
         #expect(Health(status { $0.lastBackup = nil }, now: now) == .noBackupYet)
-        #expect(Health(status { $0.problems = ["x"] }, now: now) == .needsAttention)
+        #expect(Health(status { $0.problems = [.init(code: "x", message: "x")] }, now: now) == .needsAttention)
     }
 }
 
 struct IssueTests {
+    private func problems(_ codes: String...) -> [AgentStatus.Problem] {
+        codes.map { .init(code: $0, message: "About \($0)") }
+    }
+
     @Test func aHealthyBackupHasNoIssues() {
         #expect(Issue.all(in: status { _ in }).isEmpty)
     }
 
-    @Test func eachProblemGetsFittingAdvice() {
+    @Test func eachCodeGetsFittingAdvice() {
         let issues = Issue.all(in: status {
+            $0.error = "disk full"
             $0.proofFailures = [.init(path: "/a", error: "was not restored")]
             $0.unreadable = ["/b: can't be read"]
-            $0.problems = [
-                "1 files failed their restore test",
-                "1 files or folders can't be read, so they aren't backed up",
-                "Something new",
-            ]
+            $0.problems = problems(
+                "no_recent_backup", "backups_failing", "restore_test_failed", "restore_test_overdue", "unreadable",
+                "clock_wrong"
+            )
         })
-        #expect(issues.map(\.action) == [.testRestore, .openFullDiskAccess, .backUp])
-        #expect(issues.map(\.details) == [["/a: was not restored"], ["/b: can't be read"], []])
-        #expect(issues.map(\.isProblem) == [true, true, true])
+        #expect(issues.map(\.action) == [.backUp, .backUp, .testRestore, .testRestore, .openFullDiskAccess, .backUp])
+        #expect(issues.map(\.details) == [
+            ["disk full"], ["disk full"], ["/a: was not restored"], [], ["/b: can't be read"], [],
+        ])
+        #expect(issues.map(\.title).first == "About no_recent_backup")
+        #expect(!issues.contains { $0.advice == nil || !$0.isProblem })
     }
 
-    @Test func explainsAFolderWhoseDriveIsGone() {
-        let empty = "/Volumes/Work: it was replaced by an empty folder. Is its drive connected?"
-        let text = "1 files or folders can't be read, so they aren't backed up"
-        let only = Issue.all(in: status { $0.unreadable = [empty]; $0.problems = [text] })
-        #expect(only[0].action == .backUp && only[0].advice.contains("connect that drive"))
-        let mixed = Issue.all(in: status { $0.unreadable = [empty, "/b: can't be read"]; $0.problems = [text] })
-        #expect(mixed[0].action == .openFullDiskAccess && mixed[0].advice.contains("connect that drive"))
-    }
-
-    @Test func advisesOnOverdueTestsAndWrongClocks() {
-        let issues = Issue.all(in: status {
-            $0.problems = [
-                "No restore test has finished for 4 days",
-                "The last backup is dated in the future. Check this computer's clock",
-            ]
-        })
-        #expect(issues.map(\.action) == [.testRestore, .backUp])
-        #expect(issues[1].advice.contains("date and time"))
+    @Test func anUnknownCodeShowsOnlyItsMessage() {
+        let issues = Issue.all(in: status { $0.error = "x"; $0.problems = problems("brand_new") })
+        #expect(issues == [Issue(id: "brand_new", title: "About brand_new", isProblem: true)])
     }
 
     @Test func aMissingDriveIsOnlyANoticeAtFirst() {
         let notice = Issue.all(in: status { $0.isConnected = false })
         #expect(notice.map(\.isProblem) == [false])
-        let problem = Issue.all(in: status { $0.isConnected = false; $0.problems = ["No backup for 3 days"] })
-        #expect(problem.map(\.title) == ["No backup for 3 days"])
-        #expect(problem[0].advice.contains("Connect your backup drive"))
+        let problem = Issue.all(in: status { $0.isConnected = false; $0.problems = problems("no_recent_backup") })
+        #expect(problem.count == 1)
+        #expect(problem[0].advice?.contains("Connect your backup drive") == true)
     }
 }
 
 struct ProblemTrackerTests {
     @Test func reportsEachProblemOnce() {
+        func problem(_ code: String, _ message: String) -> AgentStatus.Problem { .init(code: code, message: message) }
+        let stale = problem("no_recent_backup", "No backup for 3 days"), other = problem("unreadable", "1 file")
         var tracker = ProblemTracker()
-        #expect(tracker.newProblems(in: ["No backup for 3 days"]) == ["No backup for 3 days"])
-        #expect(tracker.newProblems(in: ["No backup for 4 days"]).isEmpty)
-        #expect(tracker.newProblems(in: ["No backup for 4 days", "Other"]) == ["Other"])
+        #expect(tracker.newProblems(in: [stale]) == [stale])
+        #expect(tracker.newProblems(in: [problem("no_recent_backup", "No backup for 4 days")]).isEmpty)
+        #expect(tracker.newProblems(in: [stale, other]) == [other])
         #expect(tracker.newProblems(in: []).isEmpty)
-        #expect(tracker.newProblems(in: ["Other"]) == ["Other"])
-    }
-}
-
-struct TimelineTests {
-    @Test func groupsByDayNewestFirst() {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = .gmt
-        let times = [-30.0, -26, -2, -1].map { now.addingTimeInterval($0 * 3600) }
-        let snapshots = times.enumerated().map { Snapshot(id: "\($0)", time: $1, isFull: true) }
-        let days = BackupDay.group(snapshots, calendar: calendar)
-        #expect(days.map { $0.snapshots.map(\.id) } == [["3", "2"], ["1", "0"]])
-        #expect(days[0].title(now: now, calendar: calendar) == "Today")
-        #expect(days[1].title(now: now, calendar: calendar) == "Yesterday")
+        #expect(tracker.newProblems(in: [other]) == [other])
     }
 }
 

@@ -129,7 +129,7 @@ private struct IssueRow: View {
                 .accessibilityLabel(issue.isProblem ? "Problem" : "Note")
             VStack(alignment: .leading, spacing: 4) {
                 Text(issue.title).font(.headline)
-                Text(issue.advice).foregroundStyle(.secondary)
+                if let advice = issue.advice { Text(advice).foregroundStyle(.secondary) }
                 if !issue.details.isEmpty {
                     DisclosureGroup("Details") {
                         ForEach(issue.details, id: \.self) { detail in

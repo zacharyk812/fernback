@@ -24,16 +24,16 @@ struct MenuBarIcon: View {
     let model: AppModel
 
     var body: some View {
-        Image(systemName: symbol)
-            .accessibilityLabel("Fernback: \(StatusText(model).title)")
+        icon.accessibilityLabel("Fernback: \(StatusText(model).title)")
     }
 
-    private var symbol: String {
-        guard let status = model.status, let health = model.health else {
-            return model.connection == .connecting ? "leaf" : "exclamationmark.triangle"
+    @ViewBuilder private var icon: some View {
+        if model.health == .needsAttention || (model.status == nil && model.connection != .connecting) {
+            Image(systemName: "exclamationmark.triangle")
+        } else if model.status?.phase.isWorking == true {
+            Image(systemName: "arrow.triangle.2.circlepath")
+        } else {
+            Image(nsImage: .frond(size: 18))
         }
-        if health == .needsAttention { return "exclamationmark.triangle" }
-        if status.phase.isWorking { return "leaf.arrow.triangle.circlepath" }
-        return health == .protected ? "leaf.fill" : "leaf"
     }
 }

@@ -34,6 +34,4 @@ enum WindowID {
 
 enum Preference {
     static let showsMenuBarItem = "showsMenuBarItem"
-    static let timelineLayout = "timelineLayout"
-    static let showsDevelopMenu = "showsDevelopMenu"
 }

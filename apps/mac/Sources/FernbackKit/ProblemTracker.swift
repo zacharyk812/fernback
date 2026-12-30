@@ -6,15 +6,10 @@ public struct ProblemTracker: Codable, Sendable, Equatable {
 
     public init() {}
 
-    /// A problem that goes away and comes back counts as new.
-    public mutating func newProblems(in problems: [String]) -> [String] {
-        let new = problems.filter { !known.contains(Self.key($0)) }
-        known = Set(problems.map(Self.key))
+    /// A problem that goes away and comes back counts as new. One whose message changes doesn't.
+    public mutating func newProblems(in problems: [AgentStatus.Problem]) -> [AgentStatus.Problem] {
+        let new = problems.filter { !known.contains($0.code) }
+        known = Set(problems.map(\.code))
         return new
-    }
-
-    /// "No backup for 3 days" and "No backup for 4 days" are the same problem.
-    private static func key(_ problem: String) -> String {
-        problem.replacing(/\d+/, with: "#")
     }
 }

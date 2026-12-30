@@ -7,7 +7,7 @@ struct AgentOffView: View {
 
     var body: some View {
         ContentUnavailableView {
-            Label("Backups Aren’t Running", systemImage: "leaf")
+            Label { Text("Backups Aren’t Running") } icon: { Frond().frame(height: 64) }
         } description: {
             Text(advice)
         } actions: {

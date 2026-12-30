@@ -44,10 +44,6 @@ build/Fernback.app/Contents/MacOS/Fernback --render /tmp/screens   # debug build
 
 Add `-AppleAccentColor 99 -AppleAquaColorVariant 1` to see Fernback's own green if you've picked another accent color in System Settings.
 
-## Choosing a timeline
-
-There are two layouts for now. Start with `--developer` and pick one from the Develop menu: a strip below the files, or a list of dates beside them.
-
 ## How it fits together
 
 | Folder | Job |
@@ -56,7 +52,7 @@ There are two layouts for now. Start with `--developer` and pick one from the De
 | `Sources/Fernback/App` | Launch options, menus, and the state shared by all windows |
 | `Sources/Fernback/Agent` | Starting the agent, and notifications |
 | `Sources/Fernback/Browse` | The timeline, files, versions, search, and restoring |
-| `Resources` | Icon, colors, and property lists |
+| `Resources` | Icon, colors, and property lists. The icon comes from [`brand/`](../../brand) |
 
 ## Not done yet
 

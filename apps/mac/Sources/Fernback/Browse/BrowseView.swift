@@ -1,30 +1,22 @@
 import FernbackKit
 import SwiftUI
 
-/// Files at one point in time, with either timeline.
+/// Files at one point in time, with the timeline below.
 struct BrowseView: View {
     @Environment(AppModel.self) private var model
-    @AppStorage(Preference.timelineLayout) private var layout = TimelineLayout.strip
 
     private var browser: BrowserModel { model.browser }
 
     var body: some View {
-        Group {
-            switch layout {
-            case .strip:
-                files.safeAreaInset(edge: .bottom, spacing: 0) {
-                    if !browser.snapshots.isEmpty { TimelineStrip(browser: browser, now: model.now) }
-                }
-            case .dates:
-                HStack(spacing: 0) {
-                    if !browser.snapshots.isEmpty {
-                        TimelineDates(browser: browser, now: model.now)
-                            .frame(width: 210)
-                        Divider()
-                    }
-                    files
-                }
-            }
+        VStack(spacing: 0) {
+            FileTable(entries: browser.isPreparing ? [] : browser.entries)
+                .overlay { placeholder }
+            Divider()
+            PathBar(browser: browser)
+        }
+        .task(id: browser.place) { await browser.loadFolder() }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !browser.snapshots.isEmpty { TimelineStrip(browser: browser, now: model.now) }
         }
         .navigationTitle(browser.folder?.lastPathName ?? "Files")
         .navigationSubtitle(subtitle)
@@ -36,16 +28,6 @@ struct BrowseView: View {
                     .disabled(!browser.canGoForward)
             }
         }
-    }
-
-    private var files: some View {
-        VStack(spacing: 0) {
-            FileTable(entries: browser.isPreparing ? [] : browser.entries)
-                .overlay { placeholder }
-            Divider()
-            PathBar(browser: browser)
-        }
-        .task(id: browser.place) { await browser.loadFolder() }
     }
 
     private var subtitle: String {

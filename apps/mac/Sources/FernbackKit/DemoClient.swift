@@ -136,7 +136,7 @@ public actor DemoClient: AgentClient {
         status.nextBackup = now.addingTimeInterval(3600)
         status.failures = 0
         status.error = nil
-        status.problems.removeAll { $0.hasPrefix("No backup") }
+        status.problems.removeAll { $0.code == "no_recent_backup" }
         await prove()
     }
 
@@ -148,7 +148,7 @@ public actor DemoClient: AgentClient {
         status.lastProof = .now
         status.provenFiles = 21
         status.proofFailures = []
-        status.problems.removeAll { $0.contains("restore test") }
+        status.problems.removeAll { $0.code == "restore_test_failed" }
         publish()
     }
 
@@ -186,8 +186,8 @@ public actor DemoClient: AgentClient {
                 "/Users/ana/Documents/Tax return.pdf: can't be read",
             ]
             status.problems = [
-                "2 files failed their restore test",
-                "2 files or folders can't be read, so they aren't backed up",
+                .init(code: "restore_test_failed", message: "2 files failed their restore test"),
+                .init(code: "unreadable", message: "2 files or folders can't be read, so they aren't backed up"),
             ]
         case .unplugged:
             status.phase = .waitingForDrive
@@ -197,7 +197,7 @@ public actor DemoClient: AgentClient {
             status.nextBackup = nil
             status.lastBackup = now.addingTimeInterval(-3.2 * 86_400)
             status.lastAttempt = now
-            status.problems = ["No backup for 3 days"]
+            status.problems = [.init(code: "no_recent_backup", message: "No backup for 3 days")]
         }
         return status
     }
