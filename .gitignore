@@ -1,0 +1,12 @@
+target/
+.DS_Store
+DerivedData/
+xcuserdata/
+bin/
+obj/
+.vs/
+*.user
+.env
+*.p12
+*.pfx
+*.p8
