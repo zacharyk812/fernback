@@ -6,7 +6,7 @@
   --soft: light-dark(#566159, #9ba89d);
   --line: light-dark(#dfe5df, #263029);
   --panel: light-dark(#f3f6f1, #151b17);
-  --fern: light-dark(#1c6b3f, #8fd07a);
+  --fern: light-dark(#2a7f46, #7cc98a);
   --on-fern: light-dark(#ffffff, #0d110e);
   --frond-dark: light-dark(#2c7a48, #2a6a40);
   --frond-light: light-dark(#63ad58, #5a9f52);
@@ -28,7 +28,7 @@ img { max-width: 100%; height: auto; display: block }
 
 .top { display: flex; align-items: center; justify-content: space-between; height: 72px }
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 20px; letter-spacing: -.02em; text-decoration: none }
-.brand svg { width: 25px; color: var(--fern) }
+.brand svg { width: 28px; color: var(--fern) }
 .top nav { display: flex; gap: 6px }
 .top nav a { text-decoration: none; padding: 9px 12px; border-radius: 8px; color: var(--soft); font-size: 16px }
 .top nav a:hover, .top nav [aria-current] { color: var(--ink); background: var(--panel) }

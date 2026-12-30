@@ -12,7 +12,8 @@ const base = process.env.BASE ?? ''
 const link = path => base + path
 
 const leaf = { dark: 'var(--frond-dark)', light: 'var(--frond-light)', stem: 'var(--frond-stem)' }
-const mark = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 22C6 13 8 4 15 4a4 4 0 0 1 0 8 2.4 2.4 0 0 1 0-4.8" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M7 15.5C4.500 15.500 2.500 14 2 11.500c2.700-.300 4.800.900 5.600 2.600M7.800 10.500C5.800 9.800 4.600 8 4.700 5.700c2.300.500 3.900 1.900 4.300 3.500" fill="currentColor"/></svg>`
+// Takes the colour of the text around it.
+const mark = readFileSync('../brand/mark.svg', 'utf8').trim().replace(/#[0-9a-f]{6}/, 'currentColor').replace('<svg', '<svg aria-hidden="true"')
 
 function page({ path, title, description, body, className = '' }) {
   const nav = (href, text) => `<a href="${link(href)}"${path.startsWith(href) ? ' aria-current="page"' : ''}>${text}</a>`
@@ -162,7 +163,7 @@ mkdirSync('dist')
 cpSync('public', 'dist', { recursive: true })
 cpSync('node_modules/@fontsource-variable/schibsted-grotesk/files/schibsted-grotesk-latin-wght-normal.woff2', 'dist/grotesk.woff2')
 writeFileSync('dist/style.css', readFileSync('style.css', 'utf8'))
-writeFileSync('dist/icon.svg', `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="15" fill="#1c5a3a"/><g transform="translate(9 7) scale(2.05)" color="#d8f0a8">${mark.replace(/<\/?svg[^>]*>/g, '')}</g></svg>`)
+cpSync('../brand/icon.svg', 'dist/icon.svg')
 home()
 download()
 docs()
