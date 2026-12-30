@@ -158,7 +158,10 @@ fn run_agent(home: &Path, restic: &Path) -> Result<ExitCode> {
     let hub = Hub::new(home, restic);
     let changed = hub.clone();
     agent.on_change(move || changed.status.send());
-    api::serve(hub.clone())?;
+    if let Err(error) = api::serve(hub.clone()) {
+        // Backups matter more than the window that shows them.
+        eprintln!("Apps can't connect, but backups go on: {error:#}");
+    }
     loop {
         let seen = hub.wake.count();
         // An app can start the agent first, then set it up.
@@ -176,13 +179,8 @@ fn run_agent(home: &Path, restic: &Path) -> Result<ExitCode> {
 }
 
 #[cfg(target_os = "macos")]
-fn set_up_agent(action: &AgentAction, home: &Path, restic: &Path, profile: &Profile) -> Result<ExitCode> {
+fn install_agent(home: &Path, restic: &Path, profile: &Profile) -> Result<ExitCode> {
     use fernback_agent::launchd;
-    if matches!(action, AgentAction::Uninstall) {
-        launchd::uninstall()?;
-        println!("The background agent is stopped. Your backups are untouched.");
-        return Ok(ExitCode::SUCCESS);
-    }
     if profile.password_file.is_none() {
         bail!("the background agent needs a password file. Run init with --password-file");
     }
@@ -195,8 +193,20 @@ fn set_up_agent(action: &AgentAction, home: &Path, restic: &Path, profile: &Prof
     Ok(ExitCode::SUCCESS)
 }
 
+#[cfg(target_os = "macos")]
+fn uninstall_agent() -> Result<ExitCode> {
+    fernback_agent::launchd::uninstall()?;
+    println!("The background agent is stopped. Your backups are untouched.");
+    Ok(ExitCode::SUCCESS)
+}
+
 #[cfg(not(target_os = "macos"))]
-fn set_up_agent(_: &AgentAction, _: &Path, _: &Path, _: &Profile) -> Result<ExitCode> {
+fn uninstall_agent() -> Result<ExitCode> {
+    bail!("this works only on Mac so far")
+}
+
+#[cfg(not(target_os = "macos"))]
+fn install_agent(_: &Path, _: &Path, _: &Profile) -> Result<ExitCode> {
     bail!("this works only on Mac so far. Use `fernback agent run`")
 }
 
@@ -296,14 +306,17 @@ fn run() -> Result<ExitCode> {
         std::fs::create_dir_all(&home)?;
         return run_agent(&home.canonicalize()?, &find_restic(cli.restic)?);
     }
+    if matches!(cli.command, Command::Agent { action: AgentAction::Uninstall }) {
+        return uninstall_agent();
+    }
     let profile = app::load_profile(&home)?;
     let home = home.canonicalize()?;
     if matches!(cli.command, Command::Status) {
         return show_status(&home);
     }
     let restic = find_restic(cli.restic)?;
-    if let Command::Agent { action } = &cli.command {
-        return set_up_agent(action, &home, &restic, &profile);
+    if matches!(cli.command, Command::Agent { .. }) {
+        return install_agent(&home, &restic, &profile);
     }
     let engine = setup::engine(&restic, &home, &profile)?;
     if let Command::Snapshots
@@ -356,6 +369,9 @@ fn run() -> Result<ExitCode> {
             println!("Timeline rebuilt from {} snapshots.", app.catalog().snapshots()?.len());
         }
         Command::Cleanup { dry_run } => {
+            if !dry_run && !service::load_status(&home).proof_failures.is_empty() {
+                bail!("nothing was deleted, because some files failed their restore test. See `fernback status`");
+            }
             let known = app.catalog().snapshots()?;
             let removal = app.cleanup(dry_run)?;
             let gone: Vec<_> = removal.partial.iter().chain(&removal.full).collect();

@@ -27,7 +27,7 @@ Ignore fields you don't know. Times are whole seconds since 1970. Sizes are byte
 | `search` | `{text, limit}` | `[Entry]`, the newest version of each match, including deleted files |
 | `restore` | `{path, snapshot, target}` | `{path}` it was restored to. Never overwrites: picks a free name in the folder `target` |
 
-Reading the timeline works during a backup. To preview a file, restore it into a temporary folder.
+Reading and restoring work during a backup. While the timeline is still being put together, such as right after `useExisting`, they answer `-32001`. If an app stops reading for 10 seconds, the agent closes the connection: connect and subscribe again. To preview a file, restore it into a temporary folder.
 
 ## Types
 

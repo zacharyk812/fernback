@@ -46,7 +46,9 @@ Measured on an M1 Pro with internal storage and generated files.
 - **Clean up in chains.** A small backup needs every snapshot back to its full one. Cleanup must remove the newest small ones first, or a whole chain at once.
 - **Cleanup must keep the last copy of a file that has become unreadable,** since newer snapshots don't have it.
 - **Count days that have backups, not age.** Otherwise a wrong clock, or months with the computer off, could make every backup look old enough to delete.
-- **Delete nothing while a restore test is failing.** Old backups may be the only good ones.
+- **Delete only after a recent restore test passed.** Old backups may be the only good ones. A test that couldn't run doesn't count.
+- **Clean up each folder by itself.** Otherwise a folder that left the backup, because of an unplugged drive or a new computer, looks deleted and loses its newest work.
+- **Number the snapshots.** A clock that was wrong once would otherwise put them in the wrong order for good.
 
 ## Rules
 

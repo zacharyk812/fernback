@@ -1,7 +1,7 @@
 //! Answers the apps. See docs/api.md.
 
-use crate::app::{Failure, View, load_profile};
-use crate::catalog::{Entry, Point};
+use crate::app::{Failure, View, drive_space, load_profile};
+use crate::catalog::{Entry, Incomplete, Point};
 use crate::engine::{Busy, Kind, Restic};
 use crate::service::{Orders, Phase, is_connected, load_status, next_backup, problems};
 use crate::setup;
@@ -204,17 +204,6 @@ fn params<T: DeserializeOwned>(value: Value) -> Result<T> {
     serde_json::from_value(value).map_err(|_| Coded(BAD_PARAMS, "wrong params for this method".into()).into())
 }
 
-#[cfg(unix)]
-fn drive_space(path: &Path) -> Option<(u64, u64)> {
-    let stats = rustix::fs::statvfs(path).ok()?;
-    Some((stats.f_bavail * stats.f_frsize, stats.f_blocks * stats.f_frsize))
-}
-
-#[cfg(not(unix))]
-fn drive_space(_: &Path) -> Option<(u64, u64)> {
-    None
-}
-
 impl Hub {
     /// Both paths must be absolute.
     pub fn new(home: &Path, restic: &Path) -> Arc<Self> {
@@ -362,7 +351,7 @@ impl Hub {
             Err(error) => {
                 let code = match error.downcast_ref::<Coded>() {
                     Some(coded) => coded.0,
-                    None if error.is::<Busy>() => BUSY,
+                    None if error.is::<Busy>() || error.is::<Incomplete>() => BUSY,
                     None if error.is::<setup::AlreadyExists>() => ALREADY_EXISTS,
                     None => FAILED,
                 };
@@ -376,6 +365,7 @@ impl Hub {
 mod socket {
     use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::Shutdown;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::{UnixListener, UnixStream};
 
@@ -386,7 +376,13 @@ mod socket {
     fn send(stream: &Mutex<UnixStream>, value: &Value) -> std::io::Result<()> {
         let mut line = value.to_string();
         line.push('\n');
-        hold(stream).write_all(line.as_bytes())
+        let mut stream = hold(stream);
+        let sent = stream.write_all(line.as_bytes());
+        if sent.is_err() {
+            // Half a line may be sent. Closing tells the app to connect again and ask for everything.
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+        sent
     }
 
     fn send_changes(hub: &Hub, stream: &Mutex<UnixStream>, mut last: Value) -> Result<()> {
@@ -425,6 +421,8 @@ mod socket {
                 let (hub, stream, last) = (hub.clone(), stream.clone(), reply["result"].clone());
                 std::thread::spawn(move || {
                     let _ = send_changes(&hub, &stream, last);
+                    // Otherwise the app would take the last status for the current one.
+                    let _ = hold(&stream).shutdown(Shutdown::Both);
                 });
             }
         }

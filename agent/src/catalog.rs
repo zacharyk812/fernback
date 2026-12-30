@@ -10,13 +10,15 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, Transaction, param
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 const SCHEMA: &str = "
 CREATE TABLE snapshots(
     seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, time_ns INTEGER NOT NULL,
     full INTEGER NOT NULL  -- 0 if it holds only what changed
 );
 CREATE TABLE skipped(id TEXT PRIMARY KEY);  -- damaged snapshots
+CREATE TABLE whole(yes INTEGER NOT NULL);  -- 0 while snapshots are still being added
+INSERT INTO whole VALUES (0);
 CREATE TABLE paths(id INTEGER PRIMARY KEY, parent INTEGER, name TEXT NOT NULL, path TEXT NOT NULL UNIQUE);
 CREATE INDEX paths_parent ON paths(parent, name);
 CREATE TABLE versions(
@@ -81,6 +83,18 @@ pub struct FolderPlan {
 pub struct Catalog {
     db: Connection,
 }
+
+/// The timeline is missing snapshots, so an old version could pass for the latest.
+#[derive(Debug)]
+pub struct Incomplete;
+
+impl std::fmt::Display for Incomplete {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("Fernback is still putting the timeline together. Try again soon")
+    }
+}
+
+impl std::error::Error for Incomplete {}
 
 fn kind_code(kind: Kind) -> i64 {
     match kind {
@@ -239,9 +253,14 @@ impl Catalog {
         // Even a reader has to update the write-ahead log's index, so this can't be a read-only connection.
         let db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         db.pragma_update(None, "query_only", true)?;
+        // Until this is closed, it shows the timeline as it is now, whatever is added meanwhile.
+        db.execute_batch("BEGIN")?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version != SCHEMA_VERSION {
             bail!("the timeline is from another version of Fernback. It will be rebuilt by the next backup");
+        }
+        if !db.query_row("SELECT yes FROM whole", [], |r| r.get::<_, bool>(0))? {
+            return Err(Incomplete.into());
         }
         Ok(Self { db })
     }
@@ -250,11 +269,18 @@ impl Catalog {
         let tx = self.db.transaction()?;
         tx.execute_batch(
             "DROP TABLE IF EXISTS names; DROP TABLE IF EXISTS versions;
-             DROP TABLE IF EXISTS paths; DROP TABLE IF EXISTS snapshots; DROP TABLE IF EXISTS skipped;",
+             DROP TABLE IF EXISTS paths; DROP TABLE IF EXISTS snapshots; DROP TABLE IF EXISTS skipped;
+             DROP TABLE IF EXISTS whole;",
         )?;
         tx.execute_batch(SCHEMA)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(tx.commit()?)
+    }
+
+    /// Notes whether every snapshot has been added. Until then, the timeline can't be read.
+    pub fn set_whole(&self, yes: bool) -> Result<()> {
+        self.db.execute("UPDATE whole SET yes = ?1 WHERE yes != ?1", [yes])?;
+        Ok(())
     }
 
     /// Oldest first.
@@ -502,7 +528,14 @@ mod tests {
         Change::Put(Node { path: path.into(), kind: Kind::Dir, size: 0, mtime_ns: 0 })
     }
     fn snap(n: i64) -> Snapshot {
-        Snapshot { id: format!("snap{n}"), time_ns: n, partial: None }
+        Snapshot {
+            id: format!("snap{n}"),
+            time_ns: n,
+            number: n as u64,
+            computer: "mac".into(),
+            sources: vec!["/".into()],
+            partial: None,
+        }
     }
     fn catalog(days: &[Vec<Change>]) -> (tempfile::TempDir, Catalog) {
         let dir = tempfile::tempdir().unwrap();

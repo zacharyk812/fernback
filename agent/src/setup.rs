@@ -1,11 +1,12 @@
 //! Sets up a backup, and changes its settings.
 
-use crate::app::{DEFAULT_EXCLUDES, Profile, save_profile, write_json};
+use crate::app::{DEFAULT_EXCLUDES, Profile, lock, save_profile, write_json};
 use crate::engine::{Engine, Password, Restic};
 use crate::plan::is_excluded;
 use crate::service::is_connected;
 use anyhow::{Context, Result, bail};
 use std::fs;
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -25,14 +26,20 @@ impl std::fmt::Display for AlreadyExists {
 
 impl std::error::Error for AlreadyExists {}
 
-/// The engine for a backup. FERNBACK_PASSWORD wins over the password file.
+/// The engine for a backup. FERNBACK_PASSWORD is used only if no password file was chosen.
 pub fn engine(binary: &Path, home: &Path, profile: &Profile) -> Result<Restic> {
-    let password = match (std::env::var("FERNBACK_PASSWORD"), &profile.password_file) {
-        (Ok(value), _) if !value.is_empty() => Password::Value(value),
-        (_, Some(file)) => Password::File(file.clone()),
+    let password = match (&profile.password_file, std::env::var("FERNBACK_PASSWORD")) {
+        (Some(file), _) => Password::File(file.clone()),
+        (None, Ok(value)) if !value.is_empty() => Password::Value(value),
         _ => bail!("set FERNBACK_PASSWORD, or run init with --password-file"),
     };
-    Ok(Restic { binary: binary.to_owned(), repo: profile.repo.clone(), cache: home.join("cache"), password })
+    Ok(Restic {
+        binary: binary.to_owned(),
+        repo: profile.repo.clone(),
+        cache: home.join("cache"),
+        password,
+        computer: profile.computer.clone(),
+    })
 }
 
 /// `known` sources may be missing for now, such as on an unplugged drive.
@@ -60,6 +67,23 @@ fn check_sources(sources: &[PathBuf], known: &[PathBuf], repo: &Path, excludes: 
     Ok(checked)
 }
 
+/// Held while changing the setup, so that two apps, or two clicks, can't both do it at once.
+fn lock_setup(home: &Path) -> Result<fs::File> {
+    lock(&home.join("setup.lock"))
+}
+
+fn check_not_set_up(home: &Path) -> Result<()> {
+    if is_set_up(home) {
+        bail!("a backup is already set up in {}", home.display());
+    }
+    Ok(())
+}
+
+/// Random, so that it's never the same as that of another computer with the same name.
+fn new_computer() -> String {
+    format!("fernback-{:016x}", RandomState::new().build_hasher().finish())
+}
+
 /// Creates a backup in `repo`, or with `use_existing`, carries on with the one that's there. `home` must exist.
 pub fn set_up(
     binary: &Path,
@@ -69,9 +93,19 @@ pub fn set_up(
     password_file: Option<PathBuf>,
     use_existing: bool,
 ) -> Result<()> {
-    if is_set_up(home) {
-        bail!("a backup is already set up in {}", home.display());
-    }
+    let _lock = lock_setup(home)?;
+    check_not_set_up(home)?;
+    create(binary, home, repo, sources, password_file, use_existing)
+}
+
+fn create(
+    binary: &Path,
+    home: &Path,
+    repo: &Path,
+    sources: &[PathBuf],
+    password_file: Option<PathBuf>,
+    use_existing: bool,
+) -> Result<()> {
     let excludes: Vec<_> = DEFAULT_EXCLUDES.iter().map(|s| s.to_string()).collect();
     // Without this check, two computers could end up mixing their files in one backup.
     match (is_connected(repo), use_existing) {
@@ -85,7 +119,7 @@ pub fn set_up(
     let repo = repo.canonicalize()?;
     let sources = check_sources(sources, &[], &repo, &excludes)?;
     let password_file = password_file.map(|p| p.canonicalize()).transpose().context("can't read the password file")?;
-    let profile = Profile { repo, sources, excludes, password_file };
+    let profile = Profile { repo, sources, excludes, password_file, computer: new_computer() };
     let engine = engine(binary, home, &profile)?;
     if use_existing {
         // This also checks the password.
@@ -105,9 +139,8 @@ pub fn set_up_with_password(
     password: &str,
     use_existing: bool,
 ) -> Result<()> {
-    if is_set_up(home) {
-        bail!("a backup is already set up in {}", home.display());
-    }
+    let _lock = lock_setup(home)?;
+    check_not_set_up(home)?;
     if password.is_empty() {
         bail!("choose a password");
     }
@@ -120,7 +153,7 @@ pub fn set_up_with_password(
     private.write_all(password.as_bytes())?;
     private.as_file().sync_all()?;
     private.persist(&file)?;
-    let result = set_up(binary, home, repo, sources, Some(file.clone()), use_existing);
+    let result = create(binary, home, repo, sources, Some(file.clone()), use_existing);
     if result.is_err() {
         fs::remove_file(&file)?;
     }
@@ -128,6 +161,7 @@ pub fn set_up_with_password(
 }
 
 pub fn change_settings(home: &Path, sources: &[PathBuf], excludes: Vec<String>) -> Result<()> {
+    let _lock = lock_setup(home)?;
     let mut profile = crate::app::load_profile(home)?;
     let excludes: Vec<_> = excludes.iter().map(|e| e.trim().trim_matches('/').to_owned()).collect();
     if excludes.iter().any(String::is_empty) {

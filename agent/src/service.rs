@@ -1,7 +1,7 @@
 //! The background agent: decides when to work, does one job at a time, and records how it went.
 
 use crate::app::{App, BackupKind, Failure, lock, write_json};
-use crate::engine::{Busy, Engine};
+use crate::engine::{Busy, DriveFull, Engine};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -113,12 +113,21 @@ pub fn problems(status: &Status, now: u64) -> Vec<String> {
     if !status.proof_failures.is_empty() {
         all.push(format!("{} files failed their restore test", status.proof_failures.len()));
     }
-    if let Some(since) = status.last_backup.or(status.first_run)
+    let since = status.last_backup.or(status.first_run);
+    if since.is_some_and(|since| since > now + HOUR) {
+        all.push("The last backup is dated in the future. Check this computer's clock".into());
+    } else if let Some(since) = since
         && now.saturating_sub(since) >= STALE_AFTER
     {
         all.push(format!("No backup for {} days", (now - since) / DAY));
     } else if status.failures >= RETRY_AFTER.len() {
         all.push("The last few backups failed".into());
+    }
+    // Only while there are backups to test. Otherwise the problem above says enough.
+    if let (Some(backup), Some(tested)) = (status.last_backup, status.last_proof.or(status.first_run))
+        && backup.saturating_sub(tested) >= STALE_AFTER
+    {
+        all.push(format!("No restore test has finished for {} days", (backup - tested) / DAY));
     }
     if !status.unreadable.is_empty() {
         all.push(format!("{} files or folders can't be read, so they aren't backed up", status.unreadable.len()));
@@ -191,12 +200,12 @@ impl<E: Engine, F: Fn() -> Result<App<E>>> Service<E, F> {
     /// Does whatever is due now. An error means the status could not be saved.
     pub fn step(&mut self, on: Conditions) -> Result<()> {
         self.save(|s| s.first_run = s.first_run.or(Some(on.now)))?;
-        let wait = wait_reason(&self.status, on);
         let orders = self.orders;
-        if !on.connected {
-            self.orders = Orders::default();
-        }
-        if let Some(phase) = wait.filter(|_| !(on.connected && (orders.backup || orders.test))) {
+        let is_ordered = orders.backup || orders.test;
+        // What the user asked for is done as soon as the drive is back.
+        let wait =
+            if is_ordered && !on.connected { Some(Phase::WaitingForDrive) } else { wait_reason(&self.status, on) };
+        if let Some(phase) = wait.filter(|_| !(on.connected && is_ordered)) {
             return self.save(|s| {
                 s.phase = phase;
                 if phase == Phase::WaitingForDrive {
@@ -210,7 +219,10 @@ impl<E: Engine, F: Fn() -> Result<App<E>>> Service<E, F> {
             Ok(app) => app,
             // Someone is using the command line. Try again at the next tick.
             Err(error) if error.is::<Busy>() => return Ok(()),
-            Err(error) => return self.failed(on, error),
+            Err(error) => {
+                self.orders = Orders::default();
+                return self.failed(on, error);
+            }
         };
         self.orders = Orders::default();
         if wait.is_some() && !orders.backup {
@@ -227,6 +239,15 @@ impl<E: Engine, F: Fn() -> Result<App<E>>> Service<E, F> {
         self.save(|s| s.phase = Phase::BackingUp)?;
         let report = match app.backup(false) {
             Ok(report) => report,
+            Err(error) if error.is::<DriveFull>() => {
+                self.failed(on, error)?;
+                // Deleting old backups may be the only way to make room for new ones.
+                let warnings = self.look_after(on, &mut app, false, true)?;
+                return self.save(|s| {
+                    s.phase = Phase::WaitingToRetry;
+                    s.warnings = warnings;
+                });
+            }
             Err(error) => return self.failed(on, error),
         };
         let mut warnings = app.take_warnings();
@@ -237,26 +258,7 @@ impl<E: Engine, F: Fn() -> Result<App<E>>> Service<E, F> {
             s.error = None;
             s.unreadable = report.unreadable;
         })?;
-        if is_due(self.status.last_proof, PROVE_EVERY, on.now) || !self.status.proof_failures.is_empty() || orders.test
-        {
-            warnings.extend(self.prove(on, &mut app)?);
-        }
-        // Old backups may be all that's left if new ones can't be restored, so only delete after a good test.
-        let is_proven = self.status.last_proof.is_some() && self.status.proof_failures.is_empty();
-        if is_proven && is_due(self.status.last_cleanup, CLEAN_EVERY, on.now) {
-            self.save(|s| s.phase = Phase::CleaningUp)?;
-            match app.cleanup(false) {
-                Ok(_) => self.save(|s| s.last_cleanup = Some(on.now))?,
-                Err(error) => warnings.push(format!("Old backups could not be cleaned up: {error:#}")),
-            }
-            if is_due(self.status.last_prune, PRUNE_EVERY, on.now) {
-                match app.free_space() {
-                    Ok(()) => self.save(|s| s.last_prune = Some(on.now))?,
-                    Err(error) => warnings.push(format!("Space could not be freed: {error:#}")),
-                }
-            }
-            warnings.extend(app.take_warnings());
-        }
+        warnings.extend(self.look_after(on, &mut app, orders.test, false)?);
         // Keep earlier warnings through quiet hours, so they aren't gone before anyone looks.
         let is_quiet = report.kind == BackupKind::Nothing && warnings.is_empty();
         self.save(|s| {
@@ -265,6 +267,31 @@ impl<E: Engine, F: Fn() -> Result<App<E>>> Service<E, F> {
                 s.warnings = warnings;
             }
         })
+    }
+
+    /// Tests restores and deletes old backups, whichever is due. Returns warnings.
+    fn look_after(&mut self, on: Conditions, app: &mut App<E>, test: bool, is_full: bool) -> Result<Vec<String>> {
+        let mut warnings = Vec::new();
+        if is_due(self.status.last_proof, PROVE_EVERY, on.now) || !self.status.proof_failures.is_empty() || test {
+            warnings.extend(self.prove(on, app)?);
+        }
+        // Old backups may be all that's left if new ones can't be restored, so only delete after a good test.
+        let is_proven = !is_due(self.status.last_proof, PROVE_EVERY, on.now) && self.status.proof_failures.is_empty();
+        if is_proven && is_due(self.status.last_cleanup, CLEAN_EVERY, on.now) {
+            self.save(|s| s.phase = Phase::CleaningUp)?;
+            match app.cleanup(false) {
+                Ok(_) => self.save(|s| s.last_cleanup = Some(on.now))?,
+                Err(error) => warnings.push(format!("Old backups could not be cleaned up: {error:#}")),
+            }
+            if is_due(self.status.last_prune, if is_full { DAY } else { PRUNE_EVERY }, on.now) {
+                match app.free_space() {
+                    Ok(()) => self.save(|s| s.last_prune = Some(on.now))?,
+                    Err(error) => warnings.push(format!("Space could not be freed: {error:#}")),
+                }
+            }
+            warnings.extend(app.take_warnings());
+        }
+        Ok(warnings)
     }
 
     /// Restores some files to test them. Returns a warning if the test couldn't run.
@@ -324,9 +351,13 @@ pub fn next_backup(status: &Status, now: u64) -> Option<u64> {
     (status.phase == Phase::Idle && next > now).then_some(next)
 }
 
-/// True if the drive is plugged in and really holds the backup.
+/// True if the drive is plugged in and really holds the backup. Also if we may not look, since
+/// then trying to use it gives an error worth showing.
 pub fn is_connected(repo: &Path) -> bool {
-    repo.join("config").is_file()
+    match fs::metadata(repo.join("config")) {
+        Ok(meta) => meta.is_file(),
+        Err(error) => error.kind() == std::io::ErrorKind::PermissionDenied,
+    }
 }
 
 #[cfg(test)]
@@ -372,7 +403,8 @@ mod tests {
 
     #[test]
     fn speaks_up_when_backups_stop_for_any_reason() {
-        let quiet = Status { first_run: Some(0), last_backup: Some(10 * DAY), ..Status::default() };
+        let quiet =
+            Status { first_run: Some(0), last_backup: Some(10 * DAY), last_proof: Some(9 * DAY), ..Status::default() };
         assert!(problems(&quiet, 12 * DAY).is_empty());
         assert_eq!(problems(&quiet, 13 * DAY), ["No backup for 3 days"]);
         let never = Status { first_run: Some(0), ..Status::default() };

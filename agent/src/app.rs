@@ -3,7 +3,9 @@
 use crate::catalog::{Catalog, Change, Entry};
 use crate::changes::{self, Changes, Edit, Marker};
 use crate::cleanup::{self, Removal};
-use crate::engine::{BackupOutcome, Busy, DiffKind, Engine, Kind, Node, Partial, Snapshot, escape_pattern};
+use crate::engine::{
+    BackupOutcome, Busy, DiffKind, Engine, Kind, Label, NoRoom, Node, Partial, Snapshot, escape_pattern,
+};
 use crate::plan::{self, Plan, Scope, is_excluded, mtime_ns};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -35,6 +37,13 @@ pub struct Profile {
     pub sources: Vec<PathBuf>,
     pub excludes: Vec<String>,
     pub password_file: Option<PathBuf>,
+    /// Tells this computer's backups from those of others in the same place. Never changes.
+    #[serde(default = "default_computer")]
+    pub computer: String,
+}
+
+fn default_computer() -> String {
+    "computer".into()
 }
 
 #[derive(Serialize, Deserialize)]
@@ -121,8 +130,10 @@ pub struct App<E: Engine> {
     profile: Profile,
     state_dir: PathBuf,
     warnings: Vec<String>,
-    /// Sources that the current backup has to leave out.
-    missing: Vec<PathBuf>,
+    /// Sources that the current backup has to leave out, and why.
+    missing: Vec<(PathBuf, String)>,
+    /// For the next snapshot.
+    next_number: u64,
     /// Held while the app is open, so backup and cleanup never overlap.
     _lock: File,
 }
@@ -219,6 +230,24 @@ fn source_id(source: &Path) -> std::io::Result<(u64, u64)> {
         fs::read_dir(source)?;
     }
     Ok(folder_id(&meta))
+}
+
+/// True if there's nothing in a folder that would be backed up.
+fn is_empty(folder: &Path, excludes: &[String]) -> bool {
+    fs::read_dir(folder)
+        .is_ok_and(|items| items.filter_map(std::io::Result::ok).all(|item| is_excluded(&item.path(), excludes)))
+}
+
+/// Free and total bytes on the drive that holds `path`, if known.
+#[cfg(unix)]
+pub(crate) fn drive_space(path: &Path) -> Option<(u64, u64)> {
+    let stats = rustix::fs::statvfs(path).ok()?;
+    Some((stats.f_bavail * stats.f_frsize, stats.f_blocks * stats.f_frsize))
+}
+
+#[cfg(not(unix))]
+pub(crate) fn drive_space(_: &Path) -> Option<(u64, u64)> {
+    None
 }
 
 fn is_full_due(state: &State) -> bool {
@@ -327,6 +356,7 @@ impl<E: Engine> App<E> {
             state_dir: state_dir.to_owned(),
             warnings: vec![],
             missing: vec![],
+            next_number: 1,
             _lock: lock,
         })
     }
@@ -347,31 +377,59 @@ impl<E: Engine> App<E> {
     /// Finds the sources that are there and readable, and notes the others. An unplugged drive, or a
     /// folder we lost permission to, must not look like every file was deleted.
     fn check_sources(&mut self) -> Result<ScopeId> {
-        let (mut sources, mut ids, mut missing) = (vec![], vec![], vec![]);
+        let (mut sources, mut ids, mut missing, mut emptied) = (vec![], vec![], vec![], vec![]);
+        let seen = self.load_seen();
         for source in &self.profile.sources {
             if is_excluded(source, &self.profile.excludes) {
                 bail!("{} is inside a folder that Fernback skips", source.display());
             }
             match source_id(source) {
+                // Where a drive was connected, an empty folder can stay behind.
+                Ok(id)
+                    if seen.get(source).is_some_and(|old| *old != id) && is_empty(source, &self.profile.excludes) =>
+                {
+                    emptied.push((source.clone(), "it was replaced by an empty folder. Is its drive connected?".into()))
+                }
                 Ok(id) => {
                     sources.push(source.clone());
                     ids.push(id);
                 }
-                Err(error) => missing.push((source.clone(), error)),
+                Err(error) => missing.push((source.clone(), format!("not connected, or can't be read ({error})"))),
             }
         }
         // Inside another source, a missing folder is an ordinary deletion.
         missing.retain(|(path, _)| !sources.iter().any(|s| path.starts_with(s)));
+        missing.extend(emptied);
         if sources.is_empty() {
-            let Some((path, error)) = missing.into_iter().next() else { bail!("there are no folders to back up") };
-            return Err(error).with_context(|| format!("can't read {}", path.display()));
+            let Some((path, why)) = missing.first() else { bail!("there are no folders to back up") };
+            bail!("can't read {}: {why}", path.display());
         }
-        self.missing = missing.into_iter().map(|(path, _)| path).collect();
+        self.missing = missing;
         Ok(ScopeId { sources, excludes: self.profile.excludes.clone(), ids })
     }
 
     fn missing_messages(&self) -> Vec<String> {
-        self.missing.iter().map(|p| format!("{}: not connected, or can't be read", p.display())).collect()
+        self.missing.iter().map(|(path, why)| format!("{}: {why}", path.display())).collect()
+    }
+
+    fn seen_file(&self) -> PathBuf {
+        self.state_dir.join("sources.json")
+    }
+
+    /// Which folder each source was when it last had something in it.
+    fn load_seen(&self) -> BTreeMap<PathBuf, (u64, u64)> {
+        fs::read(self.seen_file()).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()
+    }
+
+    fn save_seen(&self, scope: &ScopeId) -> Result<()> {
+        let mut seen = self.load_seen();
+        let before = seen.clone();
+        for (source, id) in scope.sources.iter().zip(&scope.ids) {
+            if !is_empty(source, &self.profile.excludes) {
+                seen.insert(source.clone(), *id);
+            }
+        }
+        if seen != before { write_json(&self.seen_file(), &seen) } else { Ok(()) }
     }
 
     fn state_file(&self) -> PathBuf {
@@ -403,12 +461,15 @@ impl<E: Engine> App<E> {
                 return Ok(report);
             }
         }
+        self.recheck_skipped()?;
         let started = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
         let mut excludes = self.profile.excludes.clone();
         for own in [&self.profile.repo, &self.state_dir] {
             excludes.push(escape_pattern(own.to_str().context("path is not valid Unicode")?));
         }
-        let outcome = self.view.engine.backup(&scope.sources, &excludes, None)?;
+        let parent = self.view.catalog.since_full()?.map(|(id, _)| id);
+        let label = Label { number: self.next_number, parent, partial: None };
+        let outcome = self.view.engine.backup(&scope.sources, &excludes, &label)?;
         self.finish(BackupKind::Full, outcome, marker, scope, started, vec![])
     }
 
@@ -466,11 +527,12 @@ impl<E: Engine> App<E> {
         serde_json::to_writer(&mut file, &list)?;
         file.flush()?;
         let name = file.path().file_name().and_then(|n| n.to_str()).context("bad file name")?.to_owned();
-        let partial = Partial { base: state.snapshot, changes: name };
+        let partial = Some(Partial { base: state.snapshot, changes: name });
+        let label = Label { number: self.next_number, parent: None, partial };
         let mut targets = plan.files;
         targets.extend(plan.trees);
         targets.push(file.path().to_owned());
-        let mut outcome = self.view.engine.backup(&targets, &self.profile.excludes, Some(&partial))?;
+        let mut outcome = self.view.engine.backup(&targets, &self.profile.excludes, &label)?;
         outcome.files = outcome.files.saturating_sub(1);
         self.finish(BackupKind::Changes, outcome, Some(marker), state.scope, state.last_full_secs, plan.unreadable)
     }
@@ -502,6 +564,7 @@ impl<E: Engine> App<E> {
             }
             messages.push(error.message);
         }
+        self.save_seen(&scope)?;
         self.save_unreadable(&outcome.snapshot_id, can_retry.then_some(&unreadable))?;
         match marker {
             Some(marker) if can_retry => {
@@ -509,12 +572,16 @@ impl<E: Engine> App<E> {
                 write_json(&self.state_file(), &State { snapshot, marker, scope, last_full_secs, unreadable })?;
             }
             // Without a marker, the next backup is a full one.
-            _ => match fs::remove_file(self.state_file()) {
-                Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
-                _ => {}
-            },
+            _ => self.forget_state()?,
         }
         self.sync()?;
+        if self.view.catalog.skipped()?.contains(&outcome.snapshot_id) {
+            // The drive didn't really save it. The next backup must send everything that's missing.
+            self.forget_state()?;
+            self.view.engine.forget(std::slice::from_ref(&outcome.snapshot_id))?;
+            self.view.engine.repair()?;
+            bail!("the backup drive lost some of what was just saved to it. It may be failing");
+        }
         Ok(BackupReport {
             kind,
             snapshot_id: Some(outcome.snapshot_id),
@@ -524,12 +591,23 @@ impl<E: Engine> App<E> {
         })
     }
 
+    /// Makes the next backup a full one.
+    fn forget_state(&self) -> Result<()> {
+        match fs::remove_file(self.state_file()) {
+            Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+
     fn unreadable_file(&self) -> PathBuf {
         self.state_dir.join("unreadable.json")
     }
 
     fn save_unreadable(&self, snapshot: &str, paths: Option<&Vec<PathBuf>>) -> Result<()> {
-        let paths = paths.map(|paths| paths.iter().chain(&self.missing).cloned().collect());
+        let paths = paths.map(|paths| {
+            let missing = self.missing.iter().map(|(path, _)| path);
+            paths.iter().chain(missing).cloned().collect()
+        });
         write_json(&self.unreadable_file(), &Unreadable { snapshot: snapshot.to_owned(), paths })
     }
 
@@ -581,18 +659,25 @@ impl<E: Engine> App<E> {
         let skipped = self.view.catalog.skipped()?;
         let stored = usable(all.iter().filter(|s| !skipped.contains(&s.id)).cloned().collect());
         let known = self.view.catalog.snapshots()?;
+        self.next_number = all.iter().map(|s| s.number).max().unwrap_or(0) + 1;
         let is_stored = |id: &str| stored.iter().any(|s| s.id == id);
         let is_known = |id: &str| known.iter().any(|s| s.id == id);
         if let Some(last) = known.last() {
-            let out_of_order = stored.iter().any(|s| !is_known(&s.id) && s.time_ns < last.time_ns);
-            if out_of_order || !is_stored(&last.id) {
+            let at = stored.iter().position(|s| s.id == last.id);
+            // The timeline can only be added to at the end.
+            if at.is_none_or(|at| stored[..at].iter().any(|s| !is_known(&s.id))) {
                 self.view.catalog.clear()?;
                 return self.sync_with(all);
             }
         }
         let gone: Vec<_> = known.iter().filter(|s| !is_stored(&s.id)).map(|s| s.id.clone()).collect();
         self.view.catalog.remove_snapshots(&gone)?;
-        for snapshot in stored.iter().filter(|s| !is_known(&s.id)) {
+        let new: Vec<_> = stored.iter().filter(|s| !is_known(&s.id)).collect();
+        // While older ones are added, those must not pass for the latest.
+        if new.len() > 1 {
+            self.view.catalog.set_whole(false)?;
+        }
+        for snapshot in new {
             let engine = &self.view.engine;
             let since_full = self.view.catalog.since_full()?;
             let added = self.view.catalog.add_snapshot(snapshot, |put| match (&snapshot.partial, since_full) {
@@ -609,10 +694,28 @@ impl<E: Engine> App<E> {
                 return self.sync_with(all);
             }
         }
+        self.view.catalog.set_whole(true)?;
         if let Some(last) = stored.last()
             && UNIX_EPOCH + Duration::from_nanos(last.time_ns.max(0) as u64) > SystemTime::now() + FUTURE_LIMIT
         {
             self.warnings.push("The newest snapshot is dated in the future. Check this computer's clock.".into());
+        }
+        Ok(())
+    }
+
+    /// Looks again at snapshots that couldn't be read, since the drive may only have hiccuped.
+    fn recheck_skipped(&mut self) -> Result<()> {
+        let skipped = self.view.catalog.skipped()?;
+        if skipped.is_empty() {
+            return Ok(());
+        }
+        let engine = &self.view.engine;
+        let is_readable = |s: &Snapshot| match &s.partial {
+            Some(partial) => add_changes(engine, &s.id, partial, &mut |_| Ok(())).is_ok(),
+            None => engine.list(&s.id, None, &mut |_| Ok(())).is_ok(),
+        };
+        if engine.snapshots()?.iter().any(|s| skipped.contains(&s.id) && is_readable(s)) {
+            self.rebuild()?;
         }
         Ok(())
     }
@@ -623,14 +726,32 @@ impl<E: Engine> App<E> {
         self.sync()
     }
 
-    /// Restores random files from the latest backup, plus those in `again`, and compares them with the originals.
+    /// Restores random files from the latest backup, plus the newest copies of those in `again`, and
+    /// compares them with the originals. An error means the test couldn't run, not that it failed.
     pub fn prove(&self, count: usize, again: &[String]) -> Result<Proof> {
-        let mut entries: BTreeMap<_, _> =
-            self.view.catalog.sample_files(count)?.into_iter().map(|e| (e.path.clone(), e)).collect();
+        let mut entries = BTreeMap::new();
+        // Leave some space for everything else on this computer.
+        let mut room = drive_space(&std::env::temp_dir()).map_or(u64::MAX, |(free, _)| free / 2);
         for path in again {
-            if let Some(entry) = self.view.catalog.get(path, None)?.filter(|e| e.kind == Kind::File) {
+            // It may have left the latest backup, but that doesn't make its last copy good.
+            let newest = self.view.catalog.history(path)?.into_iter().next();
+            if let Some(entry) = newest.filter(|e| e.kind == Kind::File) {
+                room = room.checked_sub(entry.size).ok_or(NoRoom)?;
                 entries.insert(path.clone(), entry);
             }
+        }
+        let sample = self.view.catalog.sample_files(count)?;
+        let had_files = !sample.is_empty();
+        for entry in sample {
+            if !entries.contains_key(&entry.path)
+                && let Some(left) = room.checked_sub(entry.size)
+            {
+                room = left;
+                entries.insert(entry.path.clone(), entry);
+            }
+        }
+        if had_files && entries.is_empty() {
+            return Err(NoRoom.into());
         }
         let mut by_source = BTreeMap::<String, Vec<Entry>>::new();
         for entry in entries.into_values() {
@@ -642,6 +763,9 @@ impl<E: Engine> App<E> {
             // One restore for all of them, since starting restic takes most of a second.
             let names: Vec<_> = entries.iter().map(|e| e.path.trim_start_matches('/').to_owned()).collect();
             let result = self.view.engine.restore(&snapshot, "/", &names, staging.path());
+            if result.as_ref().is_err_and(|error| error.is::<NoRoom>()) {
+                return Err(NoRoom.into());
+            }
             for (entry, name) in entries.iter().zip(&names) {
                 match self.compare(entry, &staging.path().join(name)) {
                     Ok(true) => proof.matched += 1,

@@ -263,3 +263,79 @@ fn a_new_computer_can_carry_on_with_an_old_backup() {
     let (code, message) = other.connect().error("setup", params);
     assert!(code == -32000 && message.contains("no backup"), "{message}");
 }
+
+fn restic(agent: &Agent, password: &str) -> bool {
+    let binary = std::env::var_os("FERNBACK_RESTIC").unwrap_or_else(|| "restic".into());
+    let mut command = Command::new(binary);
+    command.args(["--no-cache", "snapshots", "--repo"]).arg(agent.path("drive/Fernback"));
+    command.env("RESTIC_PASSWORD", password).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap().success()
+}
+
+#[test]
+fn two_setups_at_once_make_one_working_backup() {
+    let mut results = Vec::new();
+    for delay in [0, 150, 400] {
+        let agent = Agent::start();
+        let params =
+            json!({"repo": agent.path("drive/Fernback"), "sources": [agent.path("files")], "password": "pass word"});
+        let replies: Vec<Value> = std::thread::scope(|scope| {
+            let calls: Vec<_> = (0..2)
+                .map(|n| {
+                    let mut app = agent.connect();
+                    let params = params.clone();
+                    scope.spawn(move || {
+                        std::thread::sleep(Duration::from_millis(n * delay));
+                        app.call("setup", params)
+                    })
+                })
+                .collect();
+            calls.into_iter().map(|c| c.join().unwrap()).collect()
+        });
+        let worked = replies.iter().filter(|r| r["error"].is_null()).count();
+        let keys = fs::read_dir(agent.path("drive/Fernback/keys")).unwrap().count();
+        let status = agent.wait_until("a result", |s| !s["lastBackup"].is_null() || !s["error"].is_null());
+        println!("delay {delay}: {worked} setups worked, {keys} keys, error: {}", status["error"]);
+        results.push((worked, keys, status["error"].is_null()));
+    }
+    assert!(results.iter().all(|r| *r == (1, 1, true)), "(setups that worked, keys, can back up): {results:?}");
+}
+
+#[test]
+fn the_password_the_user_chose_is_the_one_that_opens_the_backup() {
+    let mut agent = Agent::start();
+    agent.process.kill().unwrap();
+    agent.process.wait().unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_fernback"));
+    command.args(["agent", "run"]).env("FERNBACK_HOME", agent.path("home")).env("FERNBACK_PASSWORD", "from the shell");
+    agent.process = command.stderr(Stdio::null()).spawn().unwrap();
+    agent.set_up();
+    assert!(!restic(&agent, "from the shell") && restic(&agent, "pass word"), "the chosen password doesn't work");
+}
+
+#[test]
+fn an_app_that_paused_gets_whole_messages_or_a_closed_connection() {
+    let agent = Agent::start();
+    agent.set_up();
+    let mut app = agent.connect();
+    app.ok("subscribe", Value::Null);
+    // Many unreadable files, as without Full Disk Access. The app is suspended for a while.
+    let file = agent.path("home/status.json");
+    let mut status: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    status["unreadable"] = (0..2000).map(|n| format!("/Users/ana/Library/Mail/{n}: can't be read")).collect();
+    fs::write(&file, status.to_string()).unwrap();
+    std::thread::sleep(Duration::from_secs(18));
+    app.0.get_mut().write_all(b"{\"id\": 8, \"method\": \"status\"}\n").unwrap();
+    loop {
+        let mut line = String::new();
+        // Nothing means the connection was closed, so the app knows to connect again.
+        if app.0.read_line(&mut line).unwrap() == 0 {
+            return;
+        }
+        let Ok(message) = serde_json::from_str::<Value>(&line) else {
+            panic!("half a message, then another on the same line: ...{}", &line[line.len() - 60..]);
+        };
+        if message["id"] == 8 {
+            return;
+        }
+    }
+}

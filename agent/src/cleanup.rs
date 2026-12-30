@@ -1,6 +1,6 @@
 //! Decides which old snapshots to delete. This only chooses; it never deletes.
 //!
-//! Kept: everything from the newest two days, one full backup a day for 30 days, then one a week.
+//! Kept for each folder: everything from the newest two days, one full backup a day for 30 days, then one a week.
 //! Only days that have backups count. So a clock that jumps ahead, or months with the computer
 //! off, can't make everything look old at once.
 
@@ -35,50 +35,88 @@ fn day(snapshot: &Snapshot) -> i64 {
     snapshot.time_ns.div_euclid(DAY)
 }
 
+/// One folder that was backed up, on one computer.
+type Source<'a> = (&'a str, &'a str);
+
+/// True if a backup of the folder `outer` includes `path`. Works for both kinds of slashes.
+fn covers(outer: &str, path: &str) -> bool {
+    path.strip_prefix(outer)
+        .is_some_and(|rest| rest.is_empty() || outer.ends_with(['/', '\\']) || rest.starts_with(['/', '\\']))
+}
+
+impl<'a> Chain<'a> {
+    fn sources(&self) -> impl Iterator<Item = Source<'a>> + use<'a> {
+        let full = self.full;
+        full.sources.iter().map(|source| (full.computer.as_str(), source.as_str()))
+    }
+    fn holds(&self, (computer, path): Source) -> bool {
+        self.sources().any(|(c, source)| c == computer && covers(source, path))
+    }
+    fn all(&self) -> impl Iterator<Item = &'a Snapshot> {
+        std::iter::once(self.full).chain(self.partial.iter().copied())
+    }
+}
+
+/// The newest `count` days that have any of these snapshots.
+fn newest_days<'a>(snapshots: impl Iterator<Item = &'a Snapshot>, count: usize) -> HashSet<i64> {
+    snapshots.map(day).collect::<BTreeSet<_>>().into_iter().rev().take(count).collect()
+}
+
 /// `all` must be oldest first. Snapshots in `protected` are kept, along with what they need.
+///
+/// The rules apply to each folder by itself, as if it were the only one. So a folder that isn't in the
+/// newest backups, because its drive is unplugged, it's no longer chosen, or it was on another
+/// computer, keeps its last backups instead of looking deleted.
 pub fn choose(all: &[Snapshot], protected: &HashSet<String>) -> Removal {
     let mut chains: Vec<Chain> = Vec::new();
     let mut orphans = Vec::new();
-    for snapshot in all {
+    for (at, snapshot) in all.iter().enumerate() {
         match &snapshot.partial {
             None => chains.push(Chain { full: snapshot, partial: vec![] }),
             Some(partial) => match chains.last_mut() {
                 Some(chain) if chain.partial.last().unwrap_or(&chain.full).id == partial.base => {
                     chain.partial.push(snapshot)
                 }
-                _ => orphans.push(snapshot),
+                _ => orphans.push((at, snapshot)),
             },
         }
     }
-    let mut removal = Removal::default();
-    // The newest full backup and everything on top of it always stay.
-    let Some(newest) = chains.pop() else { return removal };
-    let days: Vec<i64> = all.iter().map(day).collect::<BTreeSet<_>>().into_iter().rev().collect();
-    let is_within = |s: &Snapshot, count: usize| days.iter().take(count).any(|d| *d == day(s));
-    let must_stay = |s: &Snapshot| is_within(s, KEEP_ALL_DAYS) || protected.contains(&s.id);
+    let mut keep: HashSet<&str> = protected.iter().map(String::as_str).collect();
+    let sources: BTreeSet<Source> = chains.iter().flat_map(Chain::sources).collect();
+    for source in sources {
+        let holding: Vec<&Chain> = chains.iter().filter(|chain| chain.holds(source)).collect();
+        // The newest full backup and everything on top of it always stay.
+        let Some((newest, older)) = holding.split_last() else { continue };
+        keep.extend(newest.all().map(|s| s.id.as_str()));
+        let recent = newest_days(holding.iter().flat_map(|chain| chain.all()), KEEP_ALL_DAYS);
+        let daily = newest_days(holding.iter().flat_map(|chain| chain.all()), KEEP_DAILY_DAYS);
+        let mut filled = HashSet::new();
+        // Newest first, so the last backup of each day or week is the one kept.
+        for chain in older.iter().rev() {
+            keep.extend(chain.all().filter(|s| recent.contains(&day(s))).map(|s| s.id.as_str()));
+            let day = day(chain.full);
+            // Day 0 was a Thursday, so shift to start weeks on Monday.
+            let period = if daily.contains(&day) { (false, day) } else { (true, (day + 3).div_euclid(7)) };
+            if filled.insert(period) {
+                keep.insert(&chain.full.id);
+            }
+        }
+    }
 
+    let mut removal = Removal::default();
+    let recent = newest_days(all.iter(), KEEP_ALL_DAYS);
     // Small backups whose base is gone can't show whole folders. Keep them until a newer full one covers them.
-    for orphan in orphans {
-        if !must_stay(orphan) && orphan.time_ns < newest.full.time_ns {
+    for (at, orphan) in orphans {
+        let is_covered = all[at..].iter().any(|s| s.partial.is_none() && s.computer == orphan.computer);
+        if is_covered && !recent.contains(&day(orphan)) && !keep.contains(orphan.id.as_str()) {
             removal.partial.push(orphan.id.clone());
         }
     }
-    let mut filled = HashSet::new();
-    // Newest first, so the last backup of each day or week is the one kept.
     for chain in chains.iter().rev() {
-        let mut needed = chain.partial.len();
-        while needed > 0 && !must_stay(chain.partial[needed - 1]) {
-            needed -= 1;
-        }
+        let needed = chain.partial.iter().rposition(|s| keep.contains(s.id.as_str())).map_or(0, |last| last + 1);
         removal.partial.extend(chain.partial[needed..].iter().rev().map(|s| s.id.clone()));
-
-        let full = chain.full;
-        // Day 0 was a Thursday, so shift to start weeks on Monday.
-        let period =
-            if is_within(full, KEEP_DAILY_DAYS) { (false, day(full)) } else { (true, (day(full) + 3).div_euclid(7)) };
-        let is_first = filled.insert(period);
-        if needed == 0 && !is_first && !must_stay(full) {
-            removal.full.push(full.id.clone());
+        if needed == 0 && !keep.contains(chain.full.id.as_str()) {
+            removal.full.push(chain.full.id.clone());
         }
     }
     removal
@@ -92,10 +130,17 @@ mod tests {
     const HOUR: i64 = DAY / 24;
 
     fn full(id: &str, time_ns: i64) -> Snapshot {
-        Snapshot { id: id.into(), time_ns, partial: None }
+        Snapshot {
+            id: id.into(),
+            time_ns,
+            number: 0,
+            computer: "mac".into(),
+            sources: vec!["/home".into()],
+            partial: None,
+        }
     }
     fn small(id: &str, base: &str, time_ns: i64) -> Snapshot {
-        Snapshot { id: id.into(), time_ns, partial: Some(Partial { base: base.into(), changes: String::new() }) }
+        Snapshot { partial: Some(Partial { base: base.into(), changes: String::new() }), ..full(id, time_ns) }
     }
     fn left(all: &[Snapshot], removal: &Removal) -> Vec<Snapshot> {
         let gone: HashSet<_> = removal.partial.iter().chain(&removal.full).collect();
@@ -199,5 +244,38 @@ mod tests {
         assert!(choose(&before, &HashSet::new()).is_empty());
         let after = [full("a", 0), orphan, full("y", 7 * DAY), full("z", 8 * DAY)];
         assert_eq!(choose(&after, &HashSet::new()).partial, ["o"]);
+    }
+
+    #[test]
+    fn a_folder_that_left_keeps_its_last_backups() {
+        let mut all = history(10);
+        // The drive goes away, or another computer takes over.
+        let old = all.len();
+        for later in history(60).into_iter().skip(240) {
+            let id = |id: &str| format!("new {id}");
+            let partial = later.partial.map(|p| Partial { base: id(&p.base), ..p });
+            all.push(Snapshot { id: id(&later.id), sources: vec!["/home/other".into()], partial, ..later });
+        }
+        let kept = left(&all, &choose(&all, &HashSet::new()));
+        for s in all[..old].iter().filter(|s| s.time_ns >= 8 * DAY) {
+            assert!(kept.iter().any(|k| k.id == s.id), "lost {}, from the folder's last days", s.id);
+        }
+        for day in 0..10 {
+            let is_kept = kept.iter().any(|k| k.sources == ["/home"] && k.partial.is_none() && day == k.time_ns / DAY);
+            assert!(is_kept, "nothing left for day {day}");
+        }
+    }
+
+    #[test]
+    fn a_folder_inside_a_chosen_one_is_covered() {
+        assert!(covers("/a", "/a") && covers("/a", "/a/b") && covers("/", "/a") && covers("C:\\", "C:\\a"));
+        assert!(!covers("/a", "/ab") && !covers("/a/b", "/a"));
+        let inner = Snapshot { sources: vec!["/home/ana".into()], ..full("inner", 0) };
+        let all = [inner, full("b", 7 * DAY), full("c", 8 * DAY), full("d", 9 * DAY)];
+        // It counts as that day's backup, but isn't held on to as the last one of its folder.
+        let mut later = all.to_vec();
+        later.insert(1, full("same day", HOUR));
+        assert_eq!(choose(&later, &HashSet::new()).full, ["inner"]);
+        assert!(choose(&all, &HashSet::new()).is_empty());
     }
 }

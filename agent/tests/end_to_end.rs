@@ -1,7 +1,7 @@
 //! Runs against the real restic. Set FERNBACK_RESTIC, or have restic on PATH.
 
 use fernback_agent::app::{App, BackupKind, BackupReport, Profile, snapshot_path};
-use fernback_agent::engine::{BackupOutcome, Diff, Engine, Kind, Node, Partial, Password, Restic, Snapshot};
+use fernback_agent::engine::{BackupOutcome, Diff, Engine, Kind, Label, Node, Partial, Password, Restic, Snapshot};
 use fernback_agent::service::{Conditions, Phase, Power, Service, problems};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
@@ -9,6 +9,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
+
+mod safety;
 
 struct Setup {
     _temp: tempfile::TempDir,
@@ -33,6 +35,7 @@ impl Setup {
             repo: self.root.join("repo"),
             cache: self.root.join("cache"),
             password: Password::Value("test".into()),
+            computer: "mac".into(),
         }
     }
     fn profile(&self) -> Profile {
@@ -41,6 +44,7 @@ impl Setup {
             sources: vec![self.source.clone()],
             excludes: vec!["node_modules".into()],
             password_file: None,
+            computer: "mac".into(),
         }
     }
     fn app(&self) -> App<Restic> {
@@ -526,7 +530,7 @@ fn proof_passes_for_good_backups_and_fails_for_damaged_ones() {
 fn a_second_copy_cannot_run_at_the_same_time() {
     let s = Setup::new();
     let _app = s.app();
-    let profile = Profile { repo: s.root.join("repo"), sources: vec![], excludes: vec![], password_file: None };
+    let profile = Profile { sources: vec![], excludes: vec![], ..s.profile() };
     assert!(App::open(s.engine(), profile, &s.root.join("home")).is_err());
 }
 
@@ -612,8 +616,8 @@ impl Dates {
 /// Runs something right after each backup, before Fernback sees the result.
 struct Meddler<F: Fn()>(Restic, F, Dates);
 impl<F: Fn()> Engine for Meddler<F> {
-    fn backup(&self, t: &[PathBuf], e: &[String], p: Option<&Partial>) -> anyhow::Result<BackupOutcome> {
-        let outcome = self.0.backup(t, e, p);
+    fn backup(&self, t: &[PathBuf], e: &[String], l: &Label) -> anyhow::Result<BackupOutcome> {
+        let outcome = self.0.backup(t, e, l);
         (self.1)();
         outcome
     }
@@ -627,7 +631,6 @@ impl<F: Fn()> Engine for Meddler<F> {
             for s in &mut all {
                 s.time_ns = *seen.entry(s.id.clone()).or_insert(self.2.hour.get() * 3_600_000_000_000);
             }
-            all.sort_by_key(|s| s.time_ns);
         }
         Ok(all)
     }
@@ -645,6 +648,9 @@ impl<F: Fn()> Engine for Meddler<F> {
     }
     fn prune(&self) -> anyhow::Result<()> {
         self.0.prune()
+    }
+    fn repair(&self) -> anyhow::Result<()> {
+        self.0.repair()
     }
     fn read(&self, s: &str, p: &str) -> anyhow::Result<Vec<u8>> {
         self.0.read(s, p)
@@ -806,8 +812,9 @@ fn a_damaged_small_backup_does_not_block_others() {
     s.write("x", "1");
     let mut app = s.app();
     let first = full(&mut app);
-    let fake = Partial { base: first, changes: "missing.json".into() };
-    s.engine().backup(&[s.source.join("x")], &[], Some(&fake)).unwrap();
+    let fake = Some(Partial { base: first, changes: "missing.json".into() });
+    let label = Label { number: 2, parent: None, partial: fake };
+    s.engine().backup(&[s.source.join("x")], &[], &label).unwrap();
     s.write("x", "22");
     assert_eq!(app.backup(false).unwrap().kind, BackupKind::Changes);
     assert_eq!(app.take_warnings().len(), 1);
