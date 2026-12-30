@@ -256,6 +256,10 @@ impl Catalog {
         // Until this is closed, it shows the timeline as it is now, whatever is added meanwhile.
         db.execute_batch("BEGIN")?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        // SQLite's own default: the file was made a moment ago, and is still empty.
+        if version == 0 {
+            return Err(Incomplete.into());
+        }
         if version != SCHEMA_VERSION {
             bail!("the timeline is from another version of Fernback. It will be rebuilt by the next backup");
         }
@@ -600,6 +604,19 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(c.snapshots().unwrap().len(), 1);
         assert_eq!(c.get("/x", None).unwrap().unwrap().size, 1);
+    }
+
+    #[test]
+    fn a_timeline_that_is_still_being_made_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("c.db");
+        let is_incomplete = || Catalog::open_to_read(&file).err().is_some_and(|e| e.is::<Incomplete>());
+        Connection::open(&file).unwrap().pragma_update(None, "journal_mode", "WAL").unwrap();
+        assert!(is_incomplete(), "before its tables exist");
+        let catalog = Catalog::open(&file).unwrap();
+        assert!(is_incomplete(), "before its snapshots are added");
+        catalog.set_whole(true).unwrap();
+        assert!(Catalog::open_to_read(&file).is_ok());
     }
 
     #[test]
