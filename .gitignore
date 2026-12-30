@@ -10,3 +10,4 @@ obj/
 *.p12
 *.pfx
 *.p8
+vendor/

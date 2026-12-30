@@ -1,0 +1,352 @@
+//! The backup engine. Everything that touches backup storage goes through [`Engine`].
+
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// Marks the snapshots Fernback made, so other restic snapshots in the repo are left alone.
+const TAG: &str = "fernback";
+/// Most arguments of one kind to pass to a single restic call.
+const ARG_CHUNK: usize = 200;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    File,
+    Dir,
+    Symlink,
+    Other,
+}
+
+/// A file or folder inside a snapshot. Paths always use `/`.
+#[derive(Debug, Clone)]
+pub struct Node {
+    pub path: String,
+    pub kind: Kind,
+    pub size: u64,
+    pub mtime_ns: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct Snapshot {
+    pub id: String,
+    pub time_ns: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffKind {
+    Added,
+    Removed,
+    /// File contents changed.
+    Modified,
+    /// Only metadata changed. A symlink's target counts as metadata.
+    Metadata,
+    /// Became a different kind of thing. The engine does not report children for these.
+    TypeChanged,
+}
+
+#[derive(Debug, Clone)]
+pub struct Diff {
+    pub path: String,
+    pub kind: DiffKind,
+}
+
+#[derive(Debug)]
+pub struct BackupOutcome {
+    pub snapshot_id: String,
+    pub files: u64,
+    pub bytes_added: u64,
+    /// Problems reading the source. The snapshot exists but is missing these files.
+    pub errors: Vec<String>,
+}
+
+pub trait Engine {
+    fn init(&self) -> Result<()>;
+    fn backup(&self, sources: &[PathBuf], excludes: &[String]) -> Result<BackupOutcome>;
+    /// Fernback's snapshots, oldest first.
+    fn snapshots(&self) -> Result<Vec<Snapshot>>;
+    /// Every node in a snapshot, or everything at and below `under`.
+    fn list(&self, snapshot: &str, under: Option<&str>, each: &mut dyn FnMut(Node) -> Result<()>) -> Result<()>;
+    /// The given folders and their direct children.
+    fn list_dirs(&self, snapshot: &str, dirs: &[String], each: &mut dyn FnMut(Node) -> Result<()>) -> Result<()>;
+    fn diff(&self, from: &str, to: &str) -> Result<Vec<Diff>>;
+    /// Restores `names`, which are paths relative to the folder `dir`, into `target`.
+    fn restore(&self, snapshot: &str, dir: &str, names: &[String], target: &Path) -> Result<()>;
+}
+
+#[derive(Debug, Clone)]
+pub enum Password {
+    Value(String),
+    File(PathBuf),
+}
+
+pub struct Restic {
+    pub binary: PathBuf,
+    pub repo: PathBuf,
+    pub cache: PathBuf,
+    pub password: Password,
+}
+
+#[derive(Deserialize)]
+struct RawNode {
+    path: String,
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    size: u64,
+    mtime: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawSnapshot {
+    id: String,
+    time: String,
+}
+
+#[derive(Deserialize)]
+struct RawDiff {
+    path: String,
+    modifier: String,
+}
+
+#[derive(Deserialize)]
+struct RawSummary {
+    snapshot_id: String,
+    total_files_processed: u64,
+    data_added: u64,
+}
+
+pub fn parse_time(text: &str) -> Result<i64> {
+    let time = chrono::DateTime::parse_from_rfc3339(text).with_context(|| format!("bad time {text:?}"))?;
+    // Dates outside 1677-2262 do not fit in nanoseconds; clamp instead of failing a backup.
+    Ok(time.timestamp_nanos_opt().unwrap_or(if time.timestamp() < 0 { i64::MIN } else { i64::MAX }))
+}
+
+/// Makes a literal name safe to use in a restic pattern.
+pub fn escape_pattern(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars() {
+        match c {
+            '*' | '?' | '[' => out.extend(['[', c, ']']),
+            '\\' if cfg!(unix) => out.push_str("\\\\"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn message_type(line: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(line).ok()?;
+    Some(value.get("message_type")?.as_str()?.to_owned())
+}
+
+impl Restic {
+    fn command(&self) -> Command {
+        let mut cmd = Command::new(&self.binary);
+        // The user's own restic settings must not redirect Fernback to another repo.
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("RESTIC_") {
+                cmd.env_remove(key);
+            }
+        }
+        match &self.password {
+            Password::Value(value) => cmd.env("RESTIC_PASSWORD", value),
+            Password::File(path) => cmd.env("RESTIC_PASSWORD_FILE", path),
+        };
+        cmd.arg("--repo").arg(&self.repo).arg("--cache-dir").arg(&self.cache);
+        cmd.arg("--json").stdin(Stdio::null());
+        cmd
+    }
+
+    /// Runs restic, handing over stdout line by line. Returns the exit code and stderr.
+    fn run(&self, mut cmd: Command, each: &mut dyn FnMut(&str) -> Result<()>) -> Result<(i32, String)> {
+        let mut child = cmd
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .with_context(|| format!("could not start restic at {}", self.binary.display()))?;
+        let mut stderr = child.stderr.take().expect("stderr is piped");
+        let errors = std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = stderr.read_to_end(&mut bytes);
+            String::from_utf8_lossy(&bytes).into_owned()
+        });
+        let mut result = Ok(());
+        for line in BufReader::new(child.stdout.take().expect("stdout is piped")).lines() {
+            result = line.map_err(Into::into).and_then(|line| each(&line));
+            if result.is_err() {
+                let _ = child.kill();
+                break;
+            }
+        }
+        let status = child.wait()?;
+        let errors = errors.join().unwrap_or_default();
+        result?;
+        Ok((status.code().unwrap_or(-1), errors))
+    }
+
+    fn run_ok(&self, what: &str, cmd: Command, each: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+        let (code, errors) = self.run(cmd, each)?;
+        if code != 0 {
+            bail!("{what} failed (restic exit {code}): {}", errors.trim());
+        }
+        Ok(())
+    }
+
+    fn list_with(&self, cmd: Command, each: &mut dyn FnMut(Node) -> Result<()>) -> Result<()> {
+        self.run_ok("listing a snapshot", cmd, &mut |line| {
+            if message_type(line).as_deref() != Some("node") {
+                return Ok(());
+            }
+            let raw: RawNode = serde_json::from_str(line)?;
+            each(Node {
+                kind: match raw.kind.as_str() {
+                    "file" => Kind::File,
+                    "dir" => Kind::Dir,
+                    "symlink" => Kind::Symlink,
+                    _ => Kind::Other,
+                },
+                mtime_ns: raw.mtime.as_deref().map(parse_time).transpose()?.unwrap_or(0),
+                path: raw.path,
+                size: raw.size,
+            })
+        })
+    }
+}
+
+impl Engine for Restic {
+    fn init(&self) -> Result<()> {
+        let mut cmd = self.command();
+        cmd.arg("init");
+        self.run_ok("creating the backup", cmd, &mut |_| Ok(()))
+    }
+
+    fn backup(&self, sources: &[PathBuf], excludes: &[String]) -> Result<BackupOutcome> {
+        let mut cmd = self.command();
+        cmd.args(["backup", "--quiet", "--tag", TAG, "--group-by", "host,tags"]);
+        for pattern in excludes {
+            cmd.arg(format!("--exclude={pattern}"));
+        }
+        cmd.arg("--").args(sources);
+        let mut summary = None;
+        let (code, errors) = self.run(cmd, &mut |line| {
+            if message_type(line).as_deref() == Some("summary") {
+                summary = Some(serde_json::from_str::<RawSummary>(line)?);
+            }
+            Ok(())
+        })?;
+        // Exit code 3 means a snapshot was made, but some files could not be read.
+        let Some(summary) = summary.filter(|_| code == 0 || code == 3) else {
+            bail!("backup failed (restic exit {code}): {}", errors.trim());
+        };
+        let mut errors: Vec<String> = if code == 3 { errors.lines().map(str::to_owned).collect() } else { vec![] };
+        if code == 3 && errors.is_empty() {
+            errors.push("restic could not read some files".into());
+        }
+        Ok(BackupOutcome {
+            snapshot_id: summary.snapshot_id,
+            files: summary.total_files_processed,
+            bytes_added: summary.data_added,
+            errors,
+        })
+    }
+
+    fn snapshots(&self) -> Result<Vec<Snapshot>> {
+        let mut cmd = self.command();
+        cmd.args(["snapshots", "--tag", TAG]);
+        let mut text = String::new();
+        self.run_ok("listing snapshots", cmd, &mut |line| {
+            text.push_str(line);
+            Ok(())
+        })?;
+        let raw: Vec<RawSnapshot> = serde_json::from_str(&text)?;
+        let mut all = raw
+            .into_iter()
+            .map(|s| Ok(Snapshot { time_ns: parse_time(&s.time)?, id: s.id }))
+            .collect::<Result<Vec<_>>>()?;
+        all.sort_by_key(|s| s.time_ns);
+        Ok(all)
+    }
+
+    fn list(&self, snapshot: &str, under: Option<&str>, each: &mut dyn FnMut(Node) -> Result<()>) -> Result<()> {
+        let mut cmd = self.command();
+        cmd.args(["ls", "--recursive", "--", snapshot]).args(under);
+        self.list_with(cmd, each)
+    }
+
+    fn list_dirs(&self, snapshot: &str, dirs: &[String], each: &mut dyn FnMut(Node) -> Result<()>) -> Result<()> {
+        for chunk in dirs.chunks(ARG_CHUNK) {
+            let mut cmd = self.command();
+            cmd.args(["ls", "--", snapshot]).args(chunk);
+            self.list_with(cmd, each)?;
+        }
+        Ok(())
+    }
+
+    fn diff(&self, from: &str, to: &str) -> Result<Vec<Diff>> {
+        let mut cmd = self.command();
+        cmd.args(["diff", "--metadata", "--", from, to]);
+        let mut out = Vec::new();
+        let mut finished = false;
+        self.run_ok("comparing snapshots", cmd, &mut |line| {
+            let message = message_type(line);
+            finished |= message.as_deref() == Some("statistics");
+            if message.as_deref() == Some("change") {
+                let raw: RawDiff = serde_json::from_str(line)?;
+                let has = |c| raw.modifier.contains(c);
+                let kind = if has('T') {
+                    DiffKind::TypeChanged
+                } else if has('+') {
+                    DiffKind::Added
+                } else if has('-') {
+                    DiffKind::Removed
+                } else if has('M') {
+                    DiffKind::Modified
+                } else if has('U') {
+                    DiffKind::Metadata
+                } else {
+                    bail!("restic reported an unknown change {:?}", raw.modifier);
+                };
+                let path = if raw.path.len() > 1 { raw.path.trim_end_matches('/') } else { &raw.path };
+                out.push(Diff { path: path.to_owned(), kind });
+            }
+            Ok(())
+        })?;
+        // The closing statistics are the only sign that the list of changes is whole.
+        if !finished {
+            bail!("restic's list of changes was cut short");
+        }
+        Ok(out)
+    }
+
+    fn restore(&self, snapshot: &str, dir: &str, names: &[String], target: &Path) -> Result<()> {
+        for chunk in names.chunks(ARG_CHUNK) {
+            let mut cmd = self.command();
+            cmd.arg("restore").arg("--target").arg(target);
+            for name in chunk {
+                cmd.arg(format!("--include=/{}", escape_pattern(name)));
+            }
+            cmd.arg("--").arg(format!("{snapshot}:{dir}"));
+            self.run_ok("restore", cmd, &mut |_| Ok(()))?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escapes_pattern_characters() {
+        assert_eq!(escape_pattern("a[1]*?.txt"), "a[[]1][*][?].txt");
+        assert_eq!(escape_pattern("plain name.txt"), "plain name.txt");
+    }
+
+    #[test]
+    fn parses_times_with_offsets() {
+        assert_eq!(parse_time("1970-01-01T01:00:00.000000005+01:00").unwrap(), 5);
+        assert!(parse_time("yesterday").is_err());
+    }
+}
