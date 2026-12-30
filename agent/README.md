@@ -5,7 +5,7 @@ The Rust backup agent and its command line tool. **This is a prototype. Don't us
 ## Try it
 
 ```sh
-export FERNBACK_RESTIC="$(scripts/fetch-restic.sh)"   # Mac only; elsewhere, install restic 0.20.0
+export FERNBACK_RESTIC="$(scripts/fetch-restic.sh)"   # Mac and Linux; on Windows, install restic 0.20.0
 export FERNBACK_HOME=/tmp/fernback-test FERNBACK_PASSWORD=test
 cd agent && cargo build --release && cd ..
 alias fernback="$PWD/agent/target/release/fernback"
