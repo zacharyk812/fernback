@@ -999,3 +999,49 @@ fn the_agent_stops_deleting_when_a_restore_test_fails() {
     assert!(agent.status().proof_failures.is_empty(), "{:?}", agent.status().proof_failures);
     assert_eq!(agent.status().last_cleanup, Some(at(4).now));
 }
+
+#[test]
+fn a_missing_source_does_not_stop_the_others() {
+    let s = Setup::new();
+    s.write("mac/x", "1");
+    s.write("drive/photo", "precious");
+    let folder = |name: &str| s.source.join(name);
+    let dates = Dates::default();
+    dates.hour.set(11_500 * 24);
+    let profile = Profile { sources: vec![folder("mac"), folder("drive")], ..s.profile() };
+    let engine = Meddler(s.engine(), || {}, dates.clone());
+    let mut app = App::open(engine, profile, &s.root.join("home")).unwrap();
+    let first = full(&mut app);
+
+    fs::rename(folder("drive"), s.root.join("unplugged")).unwrap();
+    for day in 0..4 {
+        dates.wait(if day == 0 { 1 } else { 24 });
+        s.write("mac/x", "2".repeat(day + 2));
+        let report = app.backup(day % 2 == 0).unwrap();
+        assert!(report.unreadable.iter().any(|m| m.contains("drive")), "{:?}", report.unreadable);
+        assert_eq!(app.catalog().get(&s.path("mac/x"), None).unwrap().unwrap().size, day as u64 + 2);
+        app.cleanup(false).unwrap();
+    }
+    let photo = s.path("drive/photo");
+    let restored = app.restore(&photo, Some(&first), &s.root.join("out")).unwrap();
+    assert_eq!(fs::read(restored).unwrap(), b"precious");
+    // Nothing else changed, but it must still be reported.
+    assert!(!app.backup(false).unwrap().unreadable.is_empty());
+
+    fs::rename(s.root.join("unplugged"), folder("drive")).unwrap();
+    dates.wait(1);
+    assert!(app.backup(false).unwrap().unreadable.is_empty());
+    assert!(app.catalog().get(&photo, None).unwrap().is_some());
+}
+
+#[test]
+fn a_source_deleted_inside_another_is_just_deleted() {
+    let s = Setup::new();
+    s.write("inner/x", "1");
+    let profile = Profile { sources: vec![s.source.clone(), s.source.join("inner")], ..s.profile() };
+    let mut app = s.app_with(profile);
+    full(&mut app);
+    fs::remove_dir_all(s.source.join("inner")).unwrap();
+    assert!(app.backup(false).unwrap().unreadable.is_empty());
+    assert!(app.catalog().get(&s.path("inner/x"), None).unwrap().is_none());
+}

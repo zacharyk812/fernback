@@ -80,7 +80,7 @@ If anything is uncertain, Fernback falls back to a full backup. **To restore wit
 - A file that can't be read is missing from that snapshot, though it's reported and older versions stay available
 - An empty folder restored from a small backup gets default permissions
 
-- If one source folder is missing, such as one on an unplugged drive, nothing is backed up until it returns
+- While a source folder is missing, such as one on an unplugged drive, the rest is still backed up. The missing one is reported, isn't in new full backups, and its last copy is kept
 - Each backup folder is for one computer only
 - `fernback status` shows only the agent's work, not backups you start yourself
 

@@ -128,6 +128,8 @@ pub struct App<E: Engine> {
     state_dir: PathBuf,
     catalog: Catalog,
     warnings: Vec<String>,
+    /// Sources that the current backup has to leave out.
+    missing: Vec<PathBuf>,
     /// Held while the app is open, so backup and cleanup never overlap.
     _lock: File,
 }
@@ -218,6 +220,14 @@ fn folder_id(_: &fs::Metadata) -> (u64, u64) {
     (0, 0)
 }
 
+fn source_id(source: &Path) -> std::io::Result<(u64, u64)> {
+    let meta = fs::metadata(source)?;
+    if meta.is_dir() {
+        fs::read_dir(source)?;
+    }
+    Ok(folder_id(&meta))
+}
+
 fn is_full_due(state: &State) -> bool {
     let last_full = UNIX_EPOCH + Duration::from_secs(state.last_full_secs);
     // An error here means the clock went backwards.
@@ -243,7 +253,15 @@ impl<E: Engine> App<E> {
     pub fn open(engine: E, profile: Profile, state_dir: &Path) -> Result<Self> {
         let lock = lock(&state_dir.join("lock"))?;
         let catalog = Catalog::open(&state_dir.join("catalog.db"))?;
-        Ok(Self { engine, profile, state_dir: state_dir.to_owned(), catalog, warnings: vec![], _lock: lock })
+        Ok(Self {
+            engine,
+            profile,
+            state_dir: state_dir.to_owned(),
+            catalog,
+            warnings: vec![],
+            missing: vec![],
+            _lock: lock,
+        })
     }
 
     pub fn catalog(&self) -> &Catalog {
@@ -255,24 +273,34 @@ impl<E: Engine> App<E> {
         std::mem::take(&mut self.warnings)
     }
 
-    /// Checks that every source is there and readable. An unplugged drive, or a folder we lost
-    /// permission to, must not look like every file was deleted.
-    fn scope_id(&self) -> Result<ScopeId> {
-        let mut ids = Vec::new();
+    /// Finds the sources that are there and readable, and notes the others. An unplugged drive, or a
+    /// folder we lost permission to, must not look like every file was deleted.
+    fn check_sources(&mut self) -> Result<ScopeId> {
+        let (mut sources, mut ids, mut missing) = (vec![], vec![], vec![]);
         for source in &self.profile.sources {
             if is_excluded(source, &self.profile.excludes) {
                 bail!("{} is inside a folder that Fernback skips", source.display());
             }
-            let check = || {
-                let meta = fs::metadata(source)?;
-                if meta.is_dir() {
-                    fs::read_dir(source)?;
+            match source_id(source) {
+                Ok(id) => {
+                    sources.push(source.clone());
+                    ids.push(id);
                 }
-                Ok::<_, std::io::Error>(folder_id(&meta))
-            };
-            ids.push(check().with_context(|| format!("can't read {}", source.display()))?);
+                Err(error) => missing.push((source.clone(), error)),
+            }
         }
-        Ok(ScopeId { sources: self.profile.sources.clone(), excludes: self.profile.excludes.clone(), ids })
+        // Inside another source, a missing folder is an ordinary deletion.
+        missing.retain(|(path, _)| !sources.iter().any(|s| path.starts_with(s)));
+        if sources.is_empty() {
+            let Some((path, error)) = missing.into_iter().next() else { bail!("there are no folders to back up") };
+            return Err(error).with_context(|| format!("can't read {}", path.display()));
+        }
+        self.missing = missing.into_iter().map(|(path, _)| path).collect();
+        Ok(ScopeId { sources, excludes: self.profile.excludes.clone(), ids })
+    }
+
+    fn missing_messages(&self) -> Vec<String> {
+        self.missing.iter().map(|p| format!("{}: not connected, or can't be read", p.display())).collect()
     }
 
     fn state_file(&self) -> PathBuf {
@@ -285,11 +313,11 @@ impl<E: Engine> App<E> {
 
     /// Backs up what changed, or everything if that's the only safe choice. `full` always scans.
     pub fn backup(&mut self, full: bool) -> Result<BackupReport> {
-        let scope = self.scope_id()?;
+        let scope = self.check_sources()?;
         // This also makes sure the backup is really still there.
         self.sync()?;
         // Take the marker first, so changes made during the backup are seen next time.
-        let marker = changes::marker(&self.profile.sources);
+        let marker = changes::marker(&scope.sources);
         let state = self.load_state();
         let full = full || state.as_ref().is_none_or(is_full_due);
         // A full backup is compared by size and date with files that small backups touched. Saving the
@@ -309,7 +337,7 @@ impl<E: Engine> App<E> {
         for own in [&self.profile.repo, &self.state_dir] {
             excludes.push(escape_pattern(own.to_str().context("path is not valid Unicode")?));
         }
-        let outcome = self.engine.backup(&self.profile.sources, &excludes, None)?;
+        let outcome = self.engine.backup(&scope.sources, &excludes, None)?;
         self.finish(BackupKind::Full, outcome, marker, scope, started, vec![])
     }
 
@@ -319,11 +347,11 @@ impl<E: Engine> App<E> {
         let is_newest = self.catalog.snapshots()?.last().is_some_and(|s| s.id == state.snapshot);
         // The list of changes is stored in the state folder, so that must not be skipped.
         // A renamed source reports changes under its new name.
-        let is_renamed = self.profile.sources.iter().any(|s| s.canonicalize().ok().as_ref() != Some(s));
+        let is_renamed = scope.sources.iter().any(|s| s.canonicalize().ok().as_ref() != Some(s));
         if !is_newest || state.scope != *scope || is_renamed || is_excluded(&self.state_dir, &self.profile.excludes) {
             return Ok(None);
         }
-        let Changes::Edits(mut edits) = changes::since(&self.profile.sources, &state.marker) else { return Ok(None) };
+        let Changes::Edits(mut edits) = changes::since(&scope.sources, &state.marker) else { return Ok(None) };
         let recent = SystemTime::now().checked_sub(RECENT).and_then(|t| t.duration_since(UNIX_EPOCH).ok());
         let recent_ns = recent.map_or(0, |t| t.as_nanos() as i64);
         edits.extend(self.catalog.recent_files(recent_ns, MAX_RECENT)?.into_iter().map(|path| Edit {
@@ -333,7 +361,7 @@ impl<E: Engine> App<E> {
             metadata_only: true,
         }));
         let scope = Scope {
-            sources: &self.profile.sources,
+            sources: &scope.sources,
             excludes: &self.profile.excludes,
             own: [&self.profile.repo, &self.state_dir],
         };
@@ -343,7 +371,8 @@ impl<E: Engine> App<E> {
     fn backup_changes(&mut self, state: State, plan: Plan, marker: Marker) -> Result<BackupReport> {
         if plan.files.is_empty() && plan.trees.is_empty() && plan.removed.is_empty() {
             // Keep the old marker, so an edit that was slow to be reported is still seen next time.
-            let unreadable = plan.unreadable.iter().map(|p| format!("{}: can't be read", p.display())).collect();
+            let mut unreadable = self.missing_messages();
+            unreadable.extend(plan.unreadable.iter().map(|p| format!("{}: can't be read", p.display())));
             self.save_unreadable(&state.snapshot, Some(&plan.unreadable))?;
             write_json(&self.state_file(), &State { unreadable: plan.unreadable, ..state })?;
             return Ok(BackupReport {
@@ -385,11 +414,13 @@ impl<E: Engine> App<E> {
         mut unreadable: Vec<PathBuf>,
     ) -> Result<BackupReport> {
         // If a source went away meanwhile, its files look deleted in this snapshot.
-        if self.scope_id().ok().as_ref() != Some(&scope) {
+        let is_same = |(source, id): (&PathBuf, &_)| source_id(source).is_ok_and(|now| now == *id);
+        if !scope.sources.iter().zip(&scope.ids).all(is_same) {
             self.engine.forget(std::slice::from_ref(&outcome.snapshot_id))?;
             bail!("a folder being backed up was disconnected or replaced, so this backup was thrown away");
         }
-        let mut messages: Vec<_> = unreadable.iter().map(|p| format!("{}: can't be read", p.display())).collect();
+        let mut messages = self.missing_messages();
+        messages.extend(unreadable.iter().map(|p| format!("{}: can't be read", p.display())));
         let mut can_retry = true;
         for error in outcome.errors {
             match error.path {
@@ -427,7 +458,8 @@ impl<E: Engine> App<E> {
     }
 
     fn save_unreadable(&self, snapshot: &str, paths: Option<&Vec<PathBuf>>) -> Result<()> {
-        write_json(&self.unreadable_file(), &Unreadable { snapshot: snapshot.to_owned(), paths: paths.cloned() })
+        let paths = paths.map(|paths| paths.iter().chain(&self.missing).cloned().collect());
+        write_json(&self.unreadable_file(), &Unreadable { snapshot: snapshot.to_owned(), paths })
     }
 
     /// Deletes old snapshots that are no longer worth keeping. Their space is freed by `free_space`.
