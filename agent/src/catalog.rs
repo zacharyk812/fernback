@@ -515,6 +515,7 @@ impl Catalog {
             &format!(
                 "WHERE v.id IN (
                      SELECT v.id FROM paths p JOIN versions v ON v.path_id = p.id WHERE {INSIDE} {hidden}
+                         AND lower(p.name) NOT IN ('desktop.ini', 'thumbs.db') AND p.name NOT LIKE '~$%'
                          -- A date in the future would stay on top forever.
                          AND v.mtime_ns < (SELECT max(time_ns) FROM snapshots) + 1000000000
                      ORDER BY v.mtime_ns DESC LIMIT ?2)
@@ -674,7 +675,13 @@ mod tests {
         let (_dir, c) = catalog(&[
             vec![file("/a/old", 1), file("/a/gone", 2), file("/a/new", 3), folder("/a")],
             vec![file("/a/old", 4), Change::Remove("/a/gone".into())],
-            vec![file("/a/.git/index", 5), file("/Users/ana/Library/x.plist", 6), file("/a/from the future", 3 * day)],
+            vec![
+                file("/a/.git/index", 5),
+                file("/Users/ana/Library/x.plist", 6),
+                file("/a/from the future", 3 * day),
+                file("/a/Desktop.ini", 7),
+                file("/a/~$letter.docx", 8),
+            ],
         ]);
         let names = |folder, n| c.recent(folder, n).unwrap().into_iter().map(|e| e.name).collect::<Vec<_>>();
         assert_eq!(names("/", 10), ["old", "new"]);
