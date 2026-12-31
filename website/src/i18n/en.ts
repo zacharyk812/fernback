@@ -9,7 +9,7 @@ export default {
   home: {
     title: 'Fernback: open source backup for Mac and Windows',
     description: 'Hourly, encrypted backups to your own drive, tested every day.',
-    heading: 'The stupid easy <small>(but powerful)</small><br>backup solution.',
+    heading: 'The stupid <span>easy<small> (but powerful) </small></span><br>backup solution.',
     lead: 'Fernback saves your files every hour, and lets you go back to any version.',
     leadFor: {
       mac: 'It’s an open source backup app, made to feel at home on your Mac.',

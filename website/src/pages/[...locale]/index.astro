@@ -1,4 +1,5 @@
 ---
+import '@fontsource/gochi-hand/400.css'
 import Actions from '../../components/Actions.astro'
 import Fern from '../../components/Fern.astro'
 import PostList from '../../components/PostList.astro'
@@ -14,6 +15,8 @@ export const getStaticPaths = eachLocale
 const { locale } = Astro.props
 const { t, to } = use(locale)
 const home = t.home
+// Written in by hand above the first line, with an arrow to where it belongs.
+const arrow = '<svg viewBox="0 0 40 60" aria-hidden="true"><path d="M5 5c20-3 32 8 29 24-2 11-11 18-24 21M20 40 9 50l14 6"/></svg>'
 const terminal = {
   overview: `$ fernback backup
 Backed up all 1284 files, 48213 new bytes. Snapshot d26370c8
@@ -37,7 +40,7 @@ Restored to /home/ana/Restored/Garden plan.txt`,
 <Base {locale} path="/" title={home.title} description={home.description}>
   <div class="home">
     <section class="hero wrap">
-      <h1 set:html={home.heading} />
+      <h1 set:html={home.heading.replace('</small>', `${arrow}</small>`)} />
       <p class="lead">{home.lead} <System text={home.leadFor} /></p>
       <Actions {locale} />
       <SystemSwitch label={t.nav.system} />

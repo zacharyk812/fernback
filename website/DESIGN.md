@@ -15,7 +15,7 @@ Green carries meaning: the main button, where you are, and what you can move. On
 
 ## Type
 
-Schibsted Grotesk everywhere, served from the site. Headings are bold and tight, but never tighter than -0.04em or bigger than 90px. Reading text is 17 or 18px, up to about 70 characters a line. Japanese uses the reader's own system font, looser and smaller.
+Schibsted Grotesk everywhere, served from the site. The one exception is the note scribbled over the headline, in Gochi Hand (Yomogi in Japanese). Headings are bold and tight, but never tighter than -0.04em or bigger than 92px. Reading text is 17 or 18px, up to about 70 characters a line. Japanese uses the reader's own system font, looser and smaller.
 
 ## Layout
 

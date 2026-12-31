@@ -9,7 +9,7 @@ export default {
   home: {
     title: 'Fernback: Open-Source-Backup für Mac und Windows',
     description: 'Stündliche, verschlüsselte Backups auf dein eigenes Laufwerk, jeden Tag getestet.',
-    heading: 'Die kinderleichte <small>(aber starke)</small><br>Backup-Lösung.',
+    heading: 'Die <span>kinderleichte<small> (aber starke) </small></span><br>Backup-Lösung.',
     lead: 'Fernback sichert deine Dateien jede Stunde und bringt dich zu jeder Version zurück.',
     leadFor: {
       mac: 'Eine Open-Source-App für Backups, die sich auf deinem Mac zu Hause fühlt.',
