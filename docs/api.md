@@ -25,6 +25,8 @@ Ignore fields you don't know. Times are whole seconds since 1970. Sizes are byte
 | `list` | `{path, snapshot}` | `[Entry]` in a folder. `snapshot: null` means the latest |
 | `history` | `{path}` | `[Entry]`, one per version, newest first |
 | `search` | `{text, limit}` | `[Entry]`, the newest version of each match, including deleted files |
+| `recent` | `{path, limit}` | `[Entry]`, the files below a folder that changed last, newest first. Leaves out hidden files and what programs keep for themselves |
+| `size` | `{path}` | `{files, bytes}` below a folder in the latest backup |
 | `restore` | `{path, snapshot, target}` | `{path}` it was restored to. Never overwrites: picks a free name in the folder `target` |
 
 Reading and restoring work during a backup. While the timeline is still being put together, such as right after `useExisting`, they answer `-32001`. If an app stops reading for 10 seconds, the agent closes the connection: connect and subscribe again. To preview a file, restore it into a temporary folder.

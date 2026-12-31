@@ -172,6 +172,8 @@ fn an_app_can_set_up_back_up_browse_and_restore() {
     let listed = app.ok("list", json!({"path": timeline(&agent.path("files")), "snapshot": snapshots[0]["id"]}));
     assert_eq!((&listed[0]["name"], &listed[0]["size"]), (&json!("notes.txt"), &json!(3)));
     assert_eq!(app.ok("search", json!({"text": "note", "limit": 5}))[0]["path"], json!(notes));
+    assert_eq!(app.ok("recent", json!({"path": timeline(&agent.path("files")), "limit": 1}))[0]["path"], json!(notes));
+    assert_eq!(app.ok("size", json!({"path": timeline(&agent.path("files"))})), json!({"files": 1, "bytes": 11}));
 
     // A restart keeps everything.
     agent.restart();

@@ -184,6 +184,17 @@ struct SearchParams {
 }
 
 #[derive(Deserialize)]
+struct RecentParams {
+    path: String,
+    limit: usize,
+}
+
+#[derive(Deserialize)]
+struct SizeParams {
+    path: String,
+}
+
+#[derive(Deserialize)]
 struct RestoreParams {
     path: String,
     snapshot: Option<String>,
@@ -324,6 +335,15 @@ impl Hub {
             "search" => {
                 let p: SearchParams = params(value)?;
                 entries(self.view()?.catalog().search(&p.text, p.limit.min(MAX_RESULTS))?)
+            }
+            "recent" => {
+                let p: RecentParams = params(value)?;
+                entries(self.view()?.catalog().recent(&p.path, p.limit.min(MAX_RESULTS))?)
+            }
+            "size" => {
+                let p: SizeParams = params(value)?;
+                let (files, bytes) = self.view()?.catalog().size(&p.path)?;
+                Ok(json!({ "files": files, "bytes": bytes }))
             }
             "restore" => {
                 let p: RestoreParams = params(value)?;
