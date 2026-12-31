@@ -1,14 +1,21 @@
 //! Drives the real agent the way an app would. Needs restic, as end_to_end.rs does.
-#![cfg(unix)]
 
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
+
+#[cfg(unix)]
+type Stream = std::os::unix::net::UnixStream;
+#[cfg(windows)]
+type Stream = fs::File;
+
+/// A path as the timeline shows it.
+fn timeline(path: &Path) -> String {
+    fernback_agent::app::snapshot_path(path).unwrap()
+}
 
 struct Agent {
     temp: tempfile::TempDir,
@@ -28,7 +35,25 @@ impl Agent {
     fn spawn(temp: &tempfile::TempDir) -> Child {
         let mut command = Command::new(env!("CARGO_BIN_EXE_fernback"));
         command.args(["agent", "run"]).env("FERNBACK_HOME", temp.path().join("home")).env_remove("FERNBACK_PASSWORD");
-        command.stderr(Stdio::null()).spawn().unwrap()
+        command
+            .env("FERNBACK_PIPE", Self::pipe(temp))
+            .stderr(fs::File::create(temp.path().join("agent.log")).unwrap())
+            .spawn()
+            .unwrap()
+    }
+    fn pipe(temp: &tempfile::TempDir) -> String {
+        format!("fernback-test-{}", temp.path().file_name().unwrap().to_str().unwrap())
+    }
+    #[cfg(unix)]
+    fn open(&self) -> std::io::Result<Stream> {
+        let stream = Stream::connect(self.temp.path().join("home/agent.sock"))?;
+        stream.set_read_timeout(Some(Duration::from_secs(60)))?;
+        Ok(stream)
+    }
+    #[cfg(windows)]
+    fn open(&self) -> std::io::Result<Stream> {
+        let name = format!(r"\\.\pipe\{}", Self::pipe(&self.temp));
+        fs::File::options().read(true).write(true).open(name)
     }
     fn restart(&mut self) {
         self.process.kill().unwrap();
@@ -37,16 +62,19 @@ impl Agent {
         self.connect();
     }
     fn path(&self, name: &str) -> PathBuf {
-        self.temp.path().canonicalize().unwrap().join(name)
+        name.split('/').fold(dunce::canonicalize(self.temp.path()).unwrap(), |path, part| path.join(part))
     }
     fn connect(&self) -> App {
         let started = Instant::now();
         loop {
-            if let Ok(stream) = UnixStream::connect(self.temp.path().join("home/agent.sock")) {
-                stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
-                return App(BufReader::new(stream));
+            let error = match self.open() {
+                Ok(stream) => return App(BufReader::new(stream)),
+                Err(error) => error,
+            };
+            if started.elapsed() > Duration::from_secs(20) {
+                let log = fs::read_to_string(self.temp.path().join("agent.log")).unwrap();
+                panic!("the agent didn't start: {error}\n{log}");
             }
-            assert!(started.elapsed() < Duration::from_secs(20), "the agent didn't start");
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -78,7 +106,7 @@ impl Drop for Agent {
     }
 }
 
-struct App(BufReader<UnixStream>);
+struct App(BufReader<Stream>);
 
 impl App {
     fn read(&mut self) -> Value {
@@ -119,7 +147,7 @@ fn an_app_can_set_up_back_up_browse_and_restore() {
 
     fs::write(agent.path("files/notes.txt"), "version two").unwrap();
     app.ok("backup", Value::Null);
-    let notes = agent.path("files/notes.txt");
+    let notes = timeline(&agent.path("files/notes.txt"));
     let started = Instant::now();
     let versions = loop {
         let versions = app.ok("history", json!({"path": notes}));
@@ -141,7 +169,7 @@ fn an_app_can_set_up_back_up_browse_and_restore() {
 
     let snapshots = app.ok("snapshots", Value::Null);
     assert_eq!((snapshots.as_array().unwrap().len(), &snapshots[0]["isFull"]), (2, &json!(true)));
-    let listed = app.ok("list", json!({"path": agent.path("files"), "snapshot": snapshots[0]["id"]}));
+    let listed = app.ok("list", json!({"path": timeline(&agent.path("files")), "snapshot": snapshots[0]["id"]}));
     assert_eq!((&listed[0]["name"], &listed[0]["size"]), (&json!("notes.txt"), &json!(3)));
     assert_eq!(app.ok("search", json!({"text": "note", "limit": 5}))[0]["path"], json!(notes));
 
@@ -214,10 +242,12 @@ fn setup_mistakes_leave_nothing_behind() {
 #[test]
 fn only_the_user_can_connect_and_nonsense_is_survived() {
     let agent = Agent::start();
-    let mode = |name: &str| fs::metadata(agent.path(name)).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode("home/agent.sock"), 0o600);
     let mut app = agent.set_up();
-    assert_eq!(mode("home/password"), 0o600);
+    #[cfg(unix)]
+    for name in ["home/agent.sock", "home/password"] {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(agent.path(name)).unwrap().permissions().mode() & 0o777, 0o600);
+    }
     assert_eq!(app.send("nonsense")["error"]["code"], -32700);
     assert_eq!(app.send("{\"id\": 1}")["error"]["code"], -32600);
     assert_eq!(app.error("explode", Value::Null).0, -32601);
@@ -235,7 +265,7 @@ fn only_the_user_can_connect_and_nonsense_is_survived() {
 fn a_new_computer_can_carry_on_with_an_old_backup() {
     let old = Agent::start();
     let mut app = old.set_up();
-    let notes = old.path("files/notes.txt");
+    let notes = timeline(&old.path("files/notes.txt"));
     let found = app.ok("history", json!({"path": notes}));
 
     let new = Agent::start();
@@ -307,6 +337,7 @@ fn the_password_the_user_chose_is_the_one_that_opens_the_backup() {
     agent.process.wait().unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_fernback"));
     command.args(["agent", "run"]).env("FERNBACK_HOME", agent.path("home")).env("FERNBACK_PASSWORD", "from the shell");
+    command.env("FERNBACK_PIPE", Agent::pipe(&agent.temp));
     agent.process = command.stderr(Stdio::null()).spawn().unwrap();
     agent.set_up();
     assert!(!restic(&agent, "from the shell") && restic(&agent, "pass word"), "the chosen password doesn't work");
@@ -324,11 +355,12 @@ fn an_app_that_paused_gets_whole_messages_or_a_closed_connection() {
     status["unreadable"] = (0..2000).map(|n| format!("/Users/ana/Library/Mail/{n}: can't be read")).collect();
     fs::write(&file, status.to_string()).unwrap();
     std::thread::sleep(Duration::from_secs(18));
-    app.0.get_mut().write_all(b"{\"id\": 8, \"method\": \"status\"}\n").unwrap();
+    // This fails if the connection is already closed.
+    let _ = app.0.get_mut().write_all(b"{\"id\": 8, \"method\": \"status\"}\n");
     loop {
         let mut line = String::new();
-        // Nothing means the connection was closed, so the app knows to connect again.
-        if app.0.read_line(&mut line).unwrap() == 0 {
+        // If the connection ends, even halfway through a line, the app knows to connect again.
+        if app.0.read_line(&mut line).is_err() || !line.ends_with('\n') {
             return;
         }
         let Ok(message) = serde_json::from_str::<Value>(&line) else {

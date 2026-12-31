@@ -22,6 +22,9 @@ const BAD_REQUEST: i64 = -32600;
 const NO_METHOD: i64 = -32601;
 const BAD_PARAMS: i64 = -32602;
 const MAX_RESULTS: usize = 1000;
+const MAX_REQUEST: u64 = 1 << 20;
+/// Drives come and go without anyone saying so, so look now and then.
+const RECHECK: Duration = Duration::from_secs(5);
 
 /// Counts events, so that a thread can wait for the next one without missing any.
 #[derive(Default)]
@@ -371,10 +374,6 @@ mod socket {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::{UnixListener, UnixStream};
 
-    const MAX_REQUEST: u64 = 1 << 20;
-    /// Drives come and go without anyone saying so, so look now and then.
-    const RECHECK: Duration = Duration::from_secs(5);
-
     fn send(stream: &Mutex<UnixStream>, value: &Value) -> std::io::Result<()> {
         let mut line = value.to_string();
         line.push('\n');
@@ -460,8 +459,8 @@ mod socket {
 #[cfg(unix)]
 pub use socket::serve;
 
-/// The named pipe for Windows isn't written yet.
-#[cfg(not(unix))]
-pub fn serve(_: Arc<Hub>) -> Result<()> {
-    Ok(())
-}
+#[cfg(windows)]
+#[path = "pipe.rs"]
+mod pipe;
+#[cfg(windows)]
+pub use pipe::serve;

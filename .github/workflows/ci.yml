@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest]
+        os: [macos-latest, ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -26,17 +26,10 @@ jobs:
       - run: rustup update stable && rustup default stable && rustup component add clippy rustfmt
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: echo "FERNBACK_RESTIC=$(../scripts/fetch-restic.sh)" >> "$GITHUB_ENV"
-      - run: cargo test --locked
+      - run: |
+          restic="$(../scripts/fetch-restic.sh)"
+          echo "FERNBACK_RESTIC=$restic" >> "$GITHUB_ENV"
+        shell: bash
+      - run: cargo test --locked --no-fail-fast
       - run: tests/start_at_login.sh
         if: runner.os == 'macOS'
-  # The end-to-end tests don't support Windows yet, so only check that it builds.
-  windows:
-    runs-on: windows-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: rustup update stable && rustup default stable
-      - run: cargo test --locked --lib --bins

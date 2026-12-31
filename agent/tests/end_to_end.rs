@@ -1,6 +1,8 @@
 //! Runs against the real restic. Set FERNBACK_RESTIC, or have restic on PATH.
 
-use fernback_agent::app::{App, BackupKind, BackupReport, Profile, snapshot_path};
+#[cfg(unix)]
+use fernback_agent::app::BackupReport;
+use fernback_agent::app::{App, BackupKind, Profile, snapshot_path};
 #[cfg(target_os = "macos")]
 use fernback_agent::engine::Partial;
 use fernback_agent::engine::{BackupOutcome, Diff, Engine, Kind, Label, Node, Password, Restic, Snapshot};
@@ -14,6 +16,9 @@ use std::rc::Rc;
 
 mod safety;
 
+/// Windows doesn't allow this in names.
+const STAR: &str = if cfg!(windows) { "" } else { "*" };
+
 struct Setup {
     _temp: tempfile::TempDir,
     root: PathBuf,
@@ -23,7 +28,7 @@ struct Setup {
 impl Setup {
     fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
         let source = root.join("source");
         fs::create_dir(&source).unwrap();
         fs::create_dir(root.join("home")).unwrap();
@@ -117,8 +122,14 @@ fn assert_catalog_matches<E: Engine>(setup: &Setup, app: &App<E>) {
 fn restores_the_right_version() {
     let s = Setup::new();
     s.write("notes.txt", "one");
-    s.write("odd [name] *?\\ $HOME.txt", "odd");
-    s.write("odd n *?\\ $HOME.txt", "decoy");
+    // Windows doesn't allow some of these.
+    let (odd_name, decoy) = if cfg!(windows) {
+        ("odd [name] $HOME.txt", "odd n $HOME.txt")
+    } else {
+        ("odd [name] *?\\ $HOME.txt", "odd n *?\\ $HOME.txt")
+    };
+    s.write(odd_name, "odd");
+    s.write(decoy, "decoy");
     s.write("photos/a/1.jpg", "jpg");
     let mut app = s.app();
     let first = full(&mut app);
@@ -133,7 +144,7 @@ fn restores_the_right_version() {
     assert_eq!(fs::read(&old).unwrap(), b"one");
     assert_eq!(old, out.join("notes (restored).txt"));
 
-    let odd = app.restore(&s.path("odd [name] *?\\ $HOME.txt"), None, &out).unwrap();
+    let odd = app.restore(&s.path(odd_name), None, &out).unwrap();
     assert_eq!(fs::read(odd).unwrap(), b"odd");
 
     let photos = s.path("photos");
@@ -515,11 +526,11 @@ fn damage(s: &Setup) {
 fn proof_passes_for_good_backups_and_fails_for_damaged_ones() {
     let s = Setup::new();
     for n in 0..20 {
-        s.write(&format!("d [{}]/f{n}*", n % 3), format!("contents {n}"));
+        s.write(&format!("d [{}]/f{n}{STAR}", n % 3), format!("contents {n}"));
     }
     let mut app = s.app();
     full(&mut app);
-    s.write("d [0]/f0*", "changed since");
+    s.write(&format!("d [0]/f0{STAR}"), "changed since");
     let proof = app.prove(50, &[]).unwrap();
     assert_eq!((proof.matched, proof.restored, proof.failed.len()), (19, 1, 0), "{:?}", proof.failed);
 
@@ -921,6 +932,8 @@ fn recovers_from_the_lock_a_crash_leaves_behind() {
     }
     crashed.kill().unwrap();
     crashed.wait().unwrap();
+    // To Windows, a process exists for as long as anyone holds on to it.
+    drop(crashed);
     assert!(is_locked(), "the test should leave a lock behind");
     app.free_space().unwrap();
     assert!(!is_locked());

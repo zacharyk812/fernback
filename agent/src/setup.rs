@@ -49,7 +49,7 @@ fn check_sources(sources: &[PathBuf], known: &[PathBuf], repo: &Path, excludes: 
     }
     let mut checked = Vec::new();
     for source in sources {
-        let real = match source.canonicalize() {
+        let real = match dunce::canonicalize(source) {
             Ok(real) => real,
             Err(_) if known.contains(source) => source.clone(),
             Err(error) => return Err(error).with_context(|| format!("can't find {}", source.display())),
@@ -116,9 +116,9 @@ fn create(
     // Check the sources before creating anything.
     check_sources(sources, &[], repo, &excludes)?;
     fs::create_dir_all(repo).with_context(|| format!("can't create {}", repo.display()))?;
-    let repo = repo.canonicalize()?;
+    let repo = dunce::canonicalize(repo)?;
     let sources = check_sources(sources, &[], &repo, &excludes)?;
-    let password_file = password_file.map(|p| p.canonicalize()).transpose().context("can't read the password file")?;
+    let password_file = password_file.map(dunce::canonicalize).transpose().context("can't read the password file")?;
     let profile = Profile { repo, sources, excludes, password_file, computer: new_computer() };
     let engine = engine(binary, home, &profile)?;
     if use_existing {

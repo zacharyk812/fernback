@@ -2,6 +2,7 @@
 
 use super::*;
 use fernback_agent::engine::DriveFull;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 const DAY: u64 = 86_400;
@@ -118,7 +119,9 @@ fn unplugging_a_source_each_evening_keeps_its_daily_versions() {
     assert_eq!(daily_versions(true), (1..=6).rev().collect::<Vec<_>>());
 }
 
+/// On Windows, the whole drive letter goes away instead.
 #[test]
+#[cfg(unix)]
 fn an_empty_mount_point_is_not_a_deletion() {
     let s = Setup::new();
     s.write("mac/x", "1");
@@ -256,6 +259,7 @@ fn a_last_backup_in_the_future_does_not_hide_missing_backups() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_backup_folder_we_may_not_read_is_not_an_unplugged_drive() {
     let s = Setup::new();
     s.write("x", "1");
@@ -270,6 +274,7 @@ fn a_backup_folder_we_may_not_read_is_not_an_unplugged_drive() {
 }
 
 /// Not a bug: checks that random edits, permissions, dates, and cleanup never lose an unreadable file's last copy.
+#[cfg(unix)]
 fn unreadable_files_survive(seed: u64) {
     let s = Setup::new();
     let dates = Dates::default();
@@ -317,14 +322,17 @@ fn unreadable_files_survive(seed: u64) {
     assert!(deleted > 0, "seed {seed} deleted only {deleted} snapshots, so it proves little");
 }
 #[test]
+#[cfg(unix)]
 fn unreadable_files_survive_1() {
     unreadable_files_survive(1)
 }
 #[test]
+#[cfg(unix)]
 fn unreadable_files_survive_2() {
     unreadable_files_survive(2)
 }
 #[test]
+#[cfg(unix)]
 fn unreadable_files_survive_3() {
     unreadable_files_survive(3)
 }

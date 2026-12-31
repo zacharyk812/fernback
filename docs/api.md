@@ -5,7 +5,7 @@ The apps never touch the backup themselves. They ask the agent, which runs in th
 ## Connection
 
 - **Mac and Linux:** Unix socket `agent.sock` in Fernback's folder (`~/Library/Application Support/Fernback` on Mac, or `FERNBACK_HOME`). Only the user can open it.
-- **Windows:** named pipe `\\.\pipe\fernback-<user SID>`. Only the user can open it.
+- **Windows:** named pipe `\\.\pipe\fernback-<user SID>`. Only the user can open it. `FERNBACK_PIPE` replaces the name after `\\.\pipe\`, for testing.
 - [JSON-RPC 2.0](https://www.jsonrpc.org/specification), one JSON object per line, UTF-8. No batches.
 - Requests on one connection are answered in order. Open a second connection for something slow, such as a restore.
 

@@ -161,8 +161,19 @@ pub(crate) fn write_json(file: &Path, value: &impl Serialize) -> Result<()> {
     serde_json::to_writer_pretty(&mut temp, value)?;
     temp.flush()?;
     temp.as_file().sync_all()?;
-    temp.persist(file)?;
-    Ok(())
+    let mut tries = 0;
+    loop {
+        match temp.persist(file) {
+            Ok(_) => return Ok(()),
+            // Windows refuses while someone is reading the old file, which takes only a moment.
+            Err(error) if cfg!(windows) && tries < 50 => {
+                tries += 1;
+                temp = error.file;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
 }
 
 pub fn save_profile(state_dir: &Path, profile: &Profile) -> Result<()> {
@@ -189,6 +200,16 @@ pub fn snapshot_path(path: &Path) -> Result<String> {
         out.push_str(name.with_context(|| format!("{} is not valid Unicode", path.display()))?);
     }
     Ok(if out.is_empty() { "/".into() } else { out })
+}
+
+/// The opposite of [`snapshot_path`].
+fn disk_path(path: &str) -> PathBuf {
+    if cfg!(windows)
+        && let Some((drive, rest)) = path.trim_start_matches('/').split_once('/')
+    {
+        return PathBuf::from(format!("{drive}:\\{}", rest.replace('/', "\\")));
+    }
+    path.into()
 }
 
 fn parent(path: &str) -> &str {
@@ -245,9 +266,15 @@ pub(crate) fn drive_space(path: &Path) -> Option<(u64, u64)> {
     Some((stats.f_bavail * stats.f_frsize, stats.f_blocks * stats.f_frsize))
 }
 
-#[cfg(not(unix))]
-pub(crate) fn drive_space(_: &Path) -> Option<(u64, u64)> {
-    None
+#[cfg(windows)]
+pub(crate) fn drive_space(path: &Path) -> Option<(u64, u64)> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let (mut free, mut total) = (0, 0);
+    // SAFETY: `path` ends with a zero, and everything outlives the call.
+    let found = unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut free, &mut total, std::ptr::null_mut()) };
+    (found != 0).then_some((free, total))
 }
 
 fn is_full_due(state: &State) -> bool {
@@ -479,7 +506,7 @@ impl<E: Engine> App<E> {
         let is_newest = self.view.catalog.snapshots()?.last().is_some_and(|s| s.id == state.snapshot);
         // The list of changes is stored in the state folder, so that must not be skipped.
         // A renamed source reports changes under its new name.
-        let is_renamed = scope.sources.iter().any(|s| s.canonicalize().ok().as_ref() != Some(s));
+        let is_renamed = scope.sources.iter().any(|s| dunce::canonicalize(s).ok().as_ref() != Some(s));
         if !is_newest || state.scope != *scope || is_renamed || is_excluded(&self.state_dir, &self.profile.excludes) {
             return Ok(None);
         }
@@ -787,7 +814,7 @@ impl<E: Engine> App<E> {
         if size != entry.size {
             bail!("restored {size} bytes, expected {}", entry.size);
         }
-        let live = Path::new(&entry.path);
+        let live = &disk_path(&entry.path);
         let is_original = |meta: fs::Metadata| meta.len() == entry.size && mtime_ns(&meta) == Some(entry.mtime_ns);
         if !fs::metadata(live).is_ok_and(is_original) {
             return Ok(false);
@@ -1010,6 +1037,14 @@ fn add_full(engine: &impl Engine, from: &str, touched: HashSet<String>, to: &str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(windows)]
+    fn paths_survive_the_round_trip() {
+        let path = Path::new(r"C:\Users\Ana\a.txt");
+        assert_eq!(snapshot_path(path).unwrap(), "/C/Users/Ana/a.txt");
+        assert_eq!(disk_path("/C/Users/Ana/a.txt"), path);
+    }
 
     #[test]
     fn excludes_match_whole_names() {
