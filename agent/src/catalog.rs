@@ -146,6 +146,10 @@ const NEWEST: &str = "v.id = (SELECT id FROM versions WHERE path_id = p.id ORDER
 const BELOW: &str = "WITH RECURSIVE below(id) AS (
     SELECT id FROM paths WHERE path = ?1 UNION ALL SELECT p.id FROM paths p JOIN below ON p.parent = below.id)";
 
+/// Current files anywhere below folder ?1, which has no slash at the end. Their paths sort
+/// between "folder/" and "folder0", since "0" comes right after "/".
+const INSIDE: &str = "p.path > ?1 || '/' AND p.path < ?1 || '0' AND v.last IS NULL AND v.kind = 0";
+
 fn kind_from(code: i64) -> Kind {
     match code {
         0 => Kind::File,
@@ -500,6 +504,38 @@ impl Catalog {
         Ok(query.query_map([since_ns, limit as i64], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The files below a folder that changed last, newest first. Leaves out what programs keep for themselves.
+    pub fn recent(&self, folder: &str, limit: usize) -> Result<Vec<Entry>> {
+        // Only names below the folder count, so a hidden one can still be asked about.
+        let hidden = ["/.", "/Library/", "/AppData/", ".photoslibrary/"]
+            .map(|part| format!("AND instr(substr(p.path, length(?1) + 1), '{part}') = 0"))
+            .join(" ");
+        self.entries(
+            LATEST,
+            &format!(
+                "WHERE v.id IN (
+                     SELECT v.id FROM paths p JOIN versions v ON v.path_id = p.id WHERE {INSIDE} {hidden}
+                         -- A date in the future would stay on top forever.
+                         AND v.mtime_ns < (SELECT max(time_ns) FROM snapshots) + 1000000000
+                     ORDER BY v.mtime_ns DESC LIMIT ?2)
+                 ORDER BY v.mtime_ns DESC"
+            ),
+            params![folder.trim_end_matches('/'), limit as i64],
+        )
+    }
+
+    /// How many files the latest snapshot has below a folder, and their size together.
+    pub fn size(&self, folder: &str) -> Result<(u64, u64)> {
+        Ok(self.db.query_row(
+            &format!(
+                "SELECT count(*), ifnull(sum(v.size), 0) FROM paths p JOIN versions v ON v.path_id = p.id
+                 WHERE {INSIDE}"
+            ),
+            [folder.trim_end_matches('/')],
+            |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)),
+        )?)
+    }
+
     /// Damaged snapshots that were left out of the timeline.
     pub fn skipped(&self) -> Result<HashSet<String>> {
         let mut query = self.db.prepare("SELECT id FROM skipped")?;
@@ -630,5 +666,30 @@ mod tests {
         assert_eq!(names("日本語"), ["日本語の本.txt"]);
         assert_eq!(names("AB"), ["ab"]);
         assert!(names("missing").is_empty());
+    }
+
+    #[test]
+    fn recent_shows_only_what_people_changed() {
+        let day = 1_000_000_000;
+        let (_dir, c) = catalog(&[
+            vec![file("/a/old", 1), file("/a/gone", 2), file("/a/new", 3), folder("/a")],
+            vec![file("/a/old", 4), Change::Remove("/a/gone".into())],
+            vec![file("/a/.git/index", 5), file("/Users/ana/Library/x.plist", 6), file("/a/from the future", 3 * day)],
+        ]);
+        let names = |folder, n| c.recent(folder, n).unwrap().into_iter().map(|e| e.name).collect::<Vec<_>>();
+        assert_eq!(names("/", 10), ["old", "new"]);
+        assert_eq!(names("/a", 1), ["old"]);
+        assert_eq!(names("/a/.git", 5), ["index"]);
+    }
+
+    #[test]
+    fn size_counts_only_what_is_still_there() {
+        let (_dir, c) = catalog(&[
+            vec![folder("/a"), file("/a/x", 1), file("/a/b/y", 2), file("/a b", 4), file("/a0", 8), file("/a/z", 16)],
+            vec![file("/a/x", 32), Change::Remove("/a/z".into())],
+        ]);
+        assert_eq!(c.size("/a").unwrap(), (2, 34));
+        assert_eq!(c.size("/").unwrap(), (4, 46));
+        assert_eq!(c.size("/missing").unwrap(), (0, 0));
     }
 }
