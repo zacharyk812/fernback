@@ -19,6 +19,7 @@ final class AppModel {
     let client: any AgentClient
     let service: AgentService
     let browser: BrowserModel
+    let digest: Digest
     let restorer: Restorer
     let notifier: Notifier
 
@@ -34,6 +35,7 @@ final class AppModel {
         client = given ?? Self.client(for: mode)
         service = AgentService(isManaged: mode == .bundled)
         browser = BrowserModel(client: client)
+        digest = Digest(client: client)
         restorer = Restorer(client: client)
         notifier = Notifier(isEnabled: !mode.isDemo)
     }
@@ -120,6 +122,15 @@ final class AppModel {
     func open(_ section: Section) {
         self.section = section
         if case .folder(let path) = section { browser.open(path) }
+    }
+
+    /// Shows the files as they were, staying in the folder on screen.
+    func open(_ snapshot: Snapshot) {
+        browser.searchText = ""
+        browser.snapshotID = snapshot.id
+        guard section == .overview, let folder = browser.folder ?? browser.roots.first else { return }
+        section = .folder(browser.root ?? folder)
+        browser.open(folder)
     }
 
     private func attempt(_ action: @escaping (any AgentClient) async throws -> Void) {

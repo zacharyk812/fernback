@@ -31,6 +31,15 @@ struct SearchParams: Encodable {
     let limit: Int
 }
 
+struct RecentParams: Encodable {
+    let path: String
+    let limit: Int
+}
+
+struct SizeParams: Encodable {
+    let path: String
+}
+
 /// A path at some point in time. The latest one is sent as an explicit null.
 struct VersionParams: Encodable {
     let path: String

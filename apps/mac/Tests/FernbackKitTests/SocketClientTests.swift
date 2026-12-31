@@ -73,6 +73,7 @@ struct SocketClientTests {
             case "setup", "settings": result(statusJSON)
             case "backup", "test": result("{}")
             case "restore": result(#"{"path":"/tmp/out/a 2.txt"}"#)
+            case "size": result(#"{"files":3,"bytes":4096}"#)
             default: result("[]")
             }
         }
@@ -88,6 +89,8 @@ struct SocketClientTests {
         _ = try await client.search("b", limit: 5)
         let restored = try await client.restore("/a/b", snapshot: "7f", into: URL(filePath: "/tmp/out"))
         #expect(restored.path == "/tmp/out/a 2.txt")
+        _ = try await client.recent(in: "/a", limit: 7)
+        #expect(try await client.size(of: "/a") == FolderSize(files: 3, bytes: 4096))
 
         let sent = try lines.withLock { $0 }.map { line in
             let object = try #require(try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
@@ -95,7 +98,7 @@ struct SocketClientTests {
             #expect(object["id"] != nil)
             return (object["method"] as? String, object["params"] as? NSDictionary)
         }
-        #expect(sent.map(\.0) == ["setup", "settings", "backup", "test", "snapshots", "list", "history", "search", "restore"])
+        #expect(sent.map(\.0) == ["setup", "settings", "backup", "test", "snapshots", "list", "history", "search", "restore", "recent", "size"])
         #expect(sent[0].1 == ["repo": "/Volumes/B/Fernback", "sources": ["/Users/ana"], "password": "pässword\n\"1\"", "useExisting": true])
         #expect(sent[1].1 == ["sources": ["/a"], "excludes": ["b"]])
         #expect(sent[2].1 == nil)
@@ -103,6 +106,8 @@ struct SocketClientTests {
         #expect(sent[6].1 == ["path": "/a/b"])
         #expect(sent[7].1 == ["text": "b", "limit": 5])
         #expect(sent[8].1 == ["path": "/a/b", "snapshot": "7f", "target": "/tmp/out"])
+        #expect(sent[9].1 == ["path": "/a", "limit": 7])
+        #expect(sent[10].1 == ["path": "/a"])
     }
 
     @Test func readsEntries() async throws {

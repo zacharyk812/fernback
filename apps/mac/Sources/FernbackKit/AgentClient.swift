@@ -13,6 +13,9 @@ public protocol AgentClient: Sendable {
     func list(_ path: String, snapshot: String?) async throws -> [Entry]
     func history(of path: String) async throws -> [Entry]
     func search(_ text: String, limit: Int) async throws -> [Entry]
+    /// The files below a folder that changed last, newest first.
+    func recent(in folder: String, limit: Int) async throws -> [Entry]
+    func size(of folder: String) async throws -> FolderSize
     /// Returns where it was restored to. Never overwrites.
     func restore(_ path: String, snapshot: String?, into folder: URL) async throws -> URL
 }

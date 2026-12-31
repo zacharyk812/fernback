@@ -27,7 +27,7 @@ struct TimelineStrip: View {
                     .controlSize(.small)
                     .disabled(browser.isLatest)
             }
-            StripTrack(browser: browser, now: now, value: title)
+            TimelineTrack(browser: browser, now: now, marked: browser.changedSnapshotIDs)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
@@ -38,16 +38,16 @@ struct TimelineStrip: View {
     private var title: String { browser.snapshot?.time.finderStyle ?? "" }
 }
 
-private struct StripTrack: View {
+struct TimelineTrack: View {
     let browser: BrowserModel
     let now: Date
-    let value: String
+    /// Backups to put a dot under.
+    var marked: Set<String> = []
     @State private var width = 0.0
 
     private var snapshots: [Snapshot] { browser.snapshots }
 
     var body: some View {
-        let changed = browser.changedSnapshotIDs
         let current = browser.snapshot?.id
         Canvas { context, size in
             guard !snapshots.isEmpty else { return }
@@ -65,7 +65,7 @@ private struct StripTrack: View {
                     Path(roundedRect: bar, cornerRadius: thickness / 2),
                     with: isCurrent ? .style(.tint) : .style(startsDay ? .secondary : .tertiary)
                 )
-                if changed.contains(snapshot.id) {
+                if marked.contains(snapshot.id) {
                     let dot = CGRect(x: x - 2.5, y: 38, width: 5, height: 5)
                     context.fill(Path(ellipseIn: dot), with: .style(.tint))
                 }
@@ -84,7 +84,7 @@ private struct StripTrack: View {
         .gesture(DragGesture(minimumDistance: 0).onChanged { pick(at: $0.location.x) })
         .accessibilityElement()
         .accessibilityLabel("Backup time")
-        .accessibilityValue(value)
+        .accessibilityValue(browser.snapshot?.time.finderStyle ?? "")
         .accessibilityAdjustableAction { direction in
             browser.step(direction == .increment ? 1 : -1)
         }

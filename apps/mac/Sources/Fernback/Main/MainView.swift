@@ -67,6 +67,10 @@ private struct BackupWindow: View {
         .quickLookPreview($restorer.previewed)
         // An existing backup's timeline can appear before the first backup from this Mac is done.
         .task(id: [model.status?.lastBackup as AnyHashable?, model.status?.phase]) { await browser.loadSnapshots() }
+        .task(id: [browser.snapshots.last?.id as AnyHashable?, browser.roots]) {
+            guard !browser.snapshots.isEmpty else { return }
+            await model.digest.load(folders: browser.roots)
+        }
         .task(id: browser.searchText) { await browser.search() }
         .onChange(of: browser.isSearching) { browser.selection = [] }
     }
@@ -97,41 +101,6 @@ private struct BackupWindow: View {
                 Button("Versions", systemImage: "sidebar.trailing") { showsVersions.toggle() }
                     .help(showsVersions ? "Hide versions" : "Show versions")
             }
-        }
-    }
-}
-
-private struct Sidebar: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        List(selection: selection) {
-            Label { Text("Overview") } icon: { Image(nsImage: .frond(size: 16)) }.tag(AppModel.Section.overview)
-            Section("Backed Up") {
-                ForEach(model.browser.roots, id: \.self) { path in
-                    Label(path.lastPathName, systemImage: symbol(for: path))
-                        .tag(AppModel.Section.folder(path))
-                        .help(path.friendlyPath)
-                }
-            }
-        }
-        .navigationSplitViewColumnWidth(min: 170, ideal: 200, max: 300)
-    }
-
-    private var selection: Binding<AppModel.Section?> {
-        Binding { model.browser.isSearching ? nil : model.section } set: { if let section = $0 { model.open(section) } }
-    }
-
-    private func symbol(for path: String) -> String {
-        if path == NSHomeDirectory() { return "house" }
-        return switch path.lastPathName {
-        case "Desktop": "menubar.dock.rectangle"
-        case "Documents": "doc"
-        case "Downloads": "arrow.down.circle"
-        case "Pictures": "photo"
-        case "Music": "music.note"
-        case "Movies": "film"
-        default: "folder"
         }
     }
 }

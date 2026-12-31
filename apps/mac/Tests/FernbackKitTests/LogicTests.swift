@@ -100,6 +100,26 @@ struct TemporaryFoldersTests {
     }
 }
 
+struct MomentTests {
+    private func moments(_ days: [Double]) -> [String] {
+        let snapshots = days.map { Snapshot(id: "\($0)", time: now.addingTimeInterval(-$0 * 86_400), isFull: true) }
+        return Moment.all(in: snapshots, now: now).map { "\($0.name) \($0.id)" }
+    }
+
+    @Test func offersBackupsFromFurtherAndFurtherBack() {
+        #expect(moments([90, 40, 8, 6, 1.5, 0.5, 0.1]) == [
+            "Latest Backup 0.1", "A Day Ago 1.5", "A Week Ago 8.0", "A Month Ago 40.0", "Oldest Backup 90.0",
+        ])
+    }
+
+    @Test func offersEachBackupOnce() {
+        #expect(moments([]).isEmpty)
+        #expect(moments([3]) == ["Latest Backup 3.0"])
+        #expect(moments([9, 0.1]) == ["Latest Backup 0.1", "Oldest Backup 9.0"])
+        #expect(moments([90, 50, 0.1]) == ["Latest Backup 0.1", "A Day Ago 50.0", "Oldest Backup 90.0"])
+    }
+}
+
 struct DemoClientTests {
     let client = DemoClient(now: now, pace: .milliseconds(10))
 

@@ -95,6 +95,8 @@ private actor FlakyClient: AgentClient {
     func list(_ path: String, snapshot: String?) async throws -> [Entry] { try await demo.list(path, snapshot: snapshot) }
     func history(of path: String) async throws -> [Entry] { try await demo.history(of: path) }
     func search(_ text: String, limit: Int) async throws -> [Entry] { try await demo.search(text, limit: limit) }
+    func recent(in folder: String, limit: Int) async throws -> [Entry] { [] }
+    func size(of folder: String) async throws -> FolderSize { FolderSize(files: 0, bytes: 0) }
     func restore(_ path: String, snapshot: String?, into folder: URL) async throws -> URL {
         try await demo.restore(path, snapshot: snapshot, into: folder)
     }

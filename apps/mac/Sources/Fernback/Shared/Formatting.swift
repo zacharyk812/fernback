@@ -17,6 +17,16 @@ extension Date {
         return formatter.localizedString(for: self, relativeTo: now)
     }
 
+    /// The time if it's today, or else the day: "14:02", "28 Dec", "28 Dec 2025".
+    func briefly(from now: Date) -> String {
+        let calendar = Calendar.current
+        if calendar.isDate(self, inSameDayAs: now) { return formatted(date: .omitted, time: .shortened) }
+        if calendar.isDate(self, equalTo: now, toGranularity: .year) {
+            return formatted(.dateTime.day().month(.abbreviated))
+        }
+        return formatted(.dateTime.day().month(.abbreviated).year())
+    }
+
     /// Like Finder: "Today at 14:02", "28 December 2026 at 09:10".
     var finderStyle: String {
         let formatter = DateFormatter()
@@ -33,6 +43,20 @@ extension Int64 {
 
 extension String {
     var lastPathName: String { (self as NSString).lastPathComponent }
+
+    /// A symbol for one of the home folder's usual folders, like Finder's.
+    var folderSymbol: String {
+        if self == NSHomeDirectory() { return "house" }
+        return switch lastPathName {
+        case "Desktop": "menubar.dock.rectangle"
+        case "Documents": "doc"
+        case "Downloads": "arrow.down.circle"
+        case "Pictures": "photo"
+        case "Music": "music.note"
+        case "Movies": "film"
+        default: "folder"
+        }
+    }
 
     /// The path with the home folder as "~".
     var friendlyPath: String { (self as NSString).abbreviatingWithTildeInPath }
@@ -64,4 +88,13 @@ extension Entry {
     }
 
     var sizeText: String { kind == .file ? size.fileSize : "--" }
+}
+
+extension AgentStatus {
+    var driveUse: Double? {
+        guard isConnected, let driveFree, let driveTotal, driveTotal > 0 else { return nil }
+        return min(max(1 - Double(driveFree) / Double(driveTotal), 0), 1)
+    }
+
+    var isDriveNearlyFull: Bool { driveUse.map { $0 > 0.9 } ?? false }
 }

@@ -78,4 +78,25 @@ struct BrowserModelTests {
         #expect(model.section == .folder(documents))
         #expect(model.browser.selectedVersions.map(\.name) == ["Sourdough notes.txt"])
     }
+
+    @Test func goesBackInTimeFromTheOverview() async throws {
+        let model = AppModel(mode: .demo(.healthy))
+        model.browser.roots = DemoFile.sources
+        await model.browser.loadSnapshots()
+        let oldest = try #require(model.browser.snapshots.first)
+        model.open(oldest)
+        #expect(model.section == .folder(documents) && model.browser.folder == documents)
+        #expect(model.browser.snapshotID == oldest.id)
+        model.browser.open(documents + "/Thesis")
+        model.open(try #require(model.browser.snapshots.last))
+        #expect(model.browser.isLatest && model.browser.folder == documents + "/Thesis")
+    }
+
+    @Test func sumsUpTheLatestBackup() async {
+        let digest = Digest(client: DemoClient())
+        await digest.load(folders: DemoFile.sources + ["/empty"])
+        #expect(digest.recent.first?.name == "Chapter 3.md")
+        #expect(digest.sizes[documents]?.files == 11)
+        #expect(digest.sizes["/empty"] == nil)
+    }
 }

@@ -69,6 +69,14 @@ public struct SocketClient: AgentClient {
         try await call("search", SearchParams(text: text, limit: limit))
     }
 
+    public func recent(in folder: String, limit: Int) async throws -> [Entry] {
+        try await call("recent", RecentParams(path: folder, limit: limit))
+    }
+
+    public func size(of folder: String) async throws -> FolderSize {
+        try await call("size", SizeParams(path: folder))
+    }
+
     public func restore(_ path: String, snapshot: String?, into folder: URL) async throws -> URL {
         let params = VersionParams(path: path, snapshot: snapshot, target: folder.path)
         let restored: RestoredPath = try await call("restore", params, within: nil)

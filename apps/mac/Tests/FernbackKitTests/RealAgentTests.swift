@@ -46,6 +46,8 @@ struct RealAgentTests {
         let versions = try await client.history(of: note.path)
         #expect(versions.map(\.size) == [10, 3] && versions.map(\.isCurrent) == [true, false])
         #expect(try await client.search("gone", limit: 5).map(\.isCurrent) == [false])
+        #expect(try await client.recent(in: files.path, limit: 5).map(\.name) == ["note.txt"])
+        #expect(try await client.size(of: files.path) == FolderSize(files: 1, bytes: 10))
 
         let restored = try await client.restore(note.path, snapshot: versions[1].snapshot, into: out)
         #expect(try String(contentsOf: restored, encoding: .utf8) == "one")

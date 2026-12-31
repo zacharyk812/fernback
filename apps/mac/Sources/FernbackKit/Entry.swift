@@ -12,6 +12,17 @@ public struct Snapshot: Decodable, Sendable, Hashable, Identifiable {
     }
 }
 
+/// How much of a folder is in the latest backup.
+public struct FolderSize: Decodable, Sendable, Hashable {
+    public var files: Int
+    public var bytes: Int64
+
+    public init(files: Int, bytes: Int64) {
+        self.files = files
+        self.bytes = bytes
+    }
+}
+
 /// One version of a file or folder.
 public struct Entry: Decodable, Sendable, Hashable, Identifiable {
     public enum Kind: String, Decodable, Sendable {

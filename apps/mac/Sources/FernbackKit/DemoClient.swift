@@ -17,7 +17,7 @@ public actor DemoClient: AgentClient {
     public init(_ scenario: Scenario = .healthy, now: Date = .now, pace: Duration = .seconds(3)) {
         self.scenario = scenario
         self.pace = pace
-        history = DemoHistory(now: now)
+        history = DemoHistory(now: scenario == .unplugged ? now.addingTimeInterval(-3.2 * 86_400) : now)
         status = Self.status(for: scenario, history: history, now: now)
     }
 
@@ -83,6 +83,17 @@ public actor DemoClient: AgentClient {
     public func history(of path: String) async throws -> [Entry] { history.history(of: path) }
 
     public func search(_ text: String, limit: Int) async throws -> [Entry] { history.search(text, limit: limit) }
+
+    public func recent(in folder: String, limit: Int) async throws -> [Entry] {
+        try checkIsReady()
+        return try Array(history.files(under: folder, snapshot: nil).sorted { $0.modified > $1.modified }.prefix(limit))
+    }
+
+    public func size(of folder: String) async throws -> FolderSize {
+        try checkIsReady()
+        let files = try history.files(under: folder, snapshot: nil)
+        return FolderSize(files: files.count, bytes: files.reduce(0) { $0 + $1.size })
+    }
 
     public func restore(_ path: String, snapshot: String?, into folder: URL) async throws -> URL {
         try checkIsReady()
@@ -195,7 +206,6 @@ public actor DemoClient: AgentClient {
             status.driveFree = nil
             status.driveTotal = nil
             status.nextBackup = nil
-            status.lastBackup = now.addingTimeInterval(-3.2 * 86_400)
             status.lastAttempt = now
             status.problems = [.init(code: "no_recent_backup", message: "No backup for 3 days")]
         }

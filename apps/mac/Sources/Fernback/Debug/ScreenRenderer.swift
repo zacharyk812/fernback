@@ -105,6 +105,7 @@ private struct Screen {
 
     static let all: [Screen] = [
         Screen(name: "overview"),
+        Screen(name: "overview-small", size: CGSize(width: 760, height: 1300)),
         Screen(name: "overview-backing-up", scenario: .working),
         Screen(name: "overview-problems", scenario: .problems),
         Screen(name: "overview-unplugged", scenario: .unplugged),
