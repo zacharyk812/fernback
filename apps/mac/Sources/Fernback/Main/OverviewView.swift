@@ -46,6 +46,8 @@ struct OverviewView: View {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: columns), spacing: 12) {
                 ForEach(roots, id: \.self) { FolderCard(path: $0) }
             }
+        } note: {
+            EditFoldersButton().buttonStyle(.link).foregroundStyle(.tint)
         }
     }
 
@@ -118,7 +120,7 @@ private struct TimelineCard: View {
     private var browser: BrowserModel { model.browser }
 
     var body: some View {
-        Titled("Timeline", note: summary) {
+        Titled("Timeline") {
             VStack(spacing: 10) {
                 HStack {
                     Text(browser.snapshot?.time.finderStyle ?? "")
@@ -133,6 +135,8 @@ private struct TimelineCard: View {
                 TimelineTrack(browser: browser, now: model.now)
             }
             .card()
+        } note: {
+            Text(summary)
         }
     }
 
@@ -140,6 +144,20 @@ private struct TimelineCard: View {
         let count = browser.snapshots.count
         guard count > 1, let oldest = browser.snapshots.first else { return "1 backup" }
         return "\(count.formatted()) backups since \(oldest.time.formatted(date: .long, time: .omitted))"
+    }
+}
+
+/// Opens the settings for what's backed up.
+struct EditFoldersButton: View {
+    @AppStorage(Preference.settingsTab) private var tab = SettingsTab.general
+    @Environment(\.openSettings) private var openSettings
+
+    var body: some View {
+        Button("Edit Folders…") {
+            tab = .folders
+            openSettings()
+        }
+        .help("Choose which folders are backed up")
     }
 }
 

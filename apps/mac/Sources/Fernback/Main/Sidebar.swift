@@ -13,6 +13,7 @@ struct Sidebar: View {
                         .badge(model.digest.sizes[path].map { Text($0.bytes.fileSize) })
                         .tag(AppModel.Section.folder(path))
                         .help(path.friendlyPath)
+                        .contextMenu { EditFoldersButton() }
                 }
             }
             let moments = Moment.all(in: model.browser.snapshots, now: model.now)

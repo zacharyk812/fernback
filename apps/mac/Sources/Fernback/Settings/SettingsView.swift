@@ -1,12 +1,18 @@
 import FernbackKit
 import SwiftUI
 
+enum SettingsTab: String {
+    case general, folders, skipped
+}
+
 struct SettingsView: View {
+    @AppStorage(Preference.settingsTab) private var tab = SettingsTab.general
+
     var body: some View {
-        TabView {
-            Tab("General", systemImage: "gearshape") { GeneralSettings() }
-            Tab("Folders", systemImage: "folder") { FolderSettings() }
-            Tab("Skipped Items", systemImage: "eye.slash") { SkippedSettings() }
+        TabView(selection: $tab) {
+            Tab("General", systemImage: "gearshape", value: .general) { GeneralSettings() }
+            Tab("Folders", systemImage: "folder", value: .folders) { FolderSettings() }
+            Tab("Skipped Items", systemImage: "eye.slash", value: .skipped) { SkippedSettings() }
         }
         .frame(width: 480)
         .fixedSize(horizontal: false, vertical: true)

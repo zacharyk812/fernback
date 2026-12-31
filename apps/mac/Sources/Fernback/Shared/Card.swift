@@ -1,14 +1,14 @@
 import SwiftUI
 
 /// A heading over a card, like a section in a grouped form.
-struct Titled<Content: View>: View {
+struct Titled<Note: View, Content: View>: View {
     let title: String
-    let note: String?
+    let note: Note
     let content: Content
 
-    init(_ title: String, note: String? = nil, @ViewBuilder content: () -> Content) {
+    init(_ title: String, @ViewBuilder content: () -> Content, @ViewBuilder note: () -> Note = { EmptyView() }) {
         self.title = title
-        self.note = note
+        self.note = note()
         self.content = content()
     }
 
@@ -17,7 +17,7 @@ struct Titled<Content: View>: View {
             HStack(alignment: .firstTextBaseline) {
                 Text(title).font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer()
-                if let note { Text(note).font(.callout).foregroundStyle(.secondary) }
+                note.font(.callout).foregroundStyle(.secondary)
             }
             .padding(.horizontal, 6)
             content

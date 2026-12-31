@@ -88,11 +88,16 @@ private struct BackupWindow: View {
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         if showsFiles {
             let selection = model.browser.selectedVersions
-            ToolbarItemGroup {
+            ToolbarItem {
                 Button("Quick Look", systemImage: "eye") { model.restorer.preview(selection[0]) }
                     .disabled(selection.count != 1 || selection[0].kind != .file)
                     .help("Quick Look")
+            }
+            ToolbarSpacer(.fixed)
+            ToolbarItem {
+                // The one action everyone comes for, so it's spelled out.
                 Button("Restore…", systemImage: "arrow.counterclockwise") { model.restorer.restore(selection) }
+                    .labelStyle(.titleAndIcon)
                     .disabled(selection.isEmpty || model.restorer.isRestoring)
                     .help("Restore the selected files")
             }

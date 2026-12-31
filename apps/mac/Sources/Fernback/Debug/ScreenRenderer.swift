@@ -124,8 +124,8 @@ private struct Screen {
     private static func browse(_ model: AppModel) {
         model.open(.folder(DemoFile.sources[0]))
         Task {
-            try? await Task.sleep(for: .milliseconds(300))
             let browser = model.browser
+            while browser.snapshots.isEmpty { try? await Task.sleep(for: .milliseconds(50)) }
             browser.snapshotID = browser.snapshots.dropLast(27).last?.id
             browser.selection = [DemoFile.sources[0] + "/Garden plan.txt"]
         }
