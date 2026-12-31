@@ -1,0 +1,19 @@
+---
+import Base from '../../layouts/Base.astro'
+import { eachLocale, use } from '../../i18n'
+import { release, repo, systems } from '../../lib/site'
+export const getStaticPaths = eachLocale
+const { locale } = Astro.props
+const { t, to } = use(locale)
+const text = t.download
+const rows = [['mac', release.mac, '.dmg'], ['windows', release.windows, '.msi'], ['linux', null, '']] as const
+---
+<Base {locale} path="/download/" title={text.title} description={text.description}>
+  <div class="wrap page">
+    <h1>{text.title}</h1>
+    <p class="lead">{release.version ? `${t.actions.version} ${release.version}` : <>{text.waiting} <a href={repo}>{text.watch}</a> {text.watchEnd}</>}</p>
+    <ul class="downloads">{rows.map(([os, href, kind]) => <li class={`for-${os}`}><div><h2>{systems[os]}</h2><p>{text.needs[os]}</p></div>{href ? <a class="button" href={href}>{text.button} {kind}</a> : os !== 'linux' && <span class="soon">{text.soon}</span>}</li>)}</ul>
+    <h2>{text.cli}</h2>
+    <p>{text.cliText} <a href={to('/docs/command-line/')}>{text.cliLink}</a></p>
+  </div>
+</Base>

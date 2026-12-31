@@ -2,6 +2,17 @@
   "name": "fernback-website",
   "private": true,
   "type": "module",
-  "scripts": { "build": "node build.js", "start": "node build.js --serve" },
-  "dependencies": { "@fontsource-variable/schibsted-grotesk": "^5", "marked": "^17" }
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build && pagefind --site dist && node scripts/check.js",
+    "preview": "astro preview"
+  },
+  "dependencies": {
+    "@astrojs/rss": "^4.0.20",
+    "@astrojs/sitemap": "^3.7.8",
+    "@fontsource-variable/schibsted-grotesk": "^5",
+    "astro": "^7.5.5",
+    "pagefind": "^1.6.0",
+    "sharp": "^0.35.6"
+  }
 }

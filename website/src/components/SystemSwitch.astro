@@ -1,0 +1,7 @@
+---
+import { systems } from '../lib/site'
+interface Props { label: string }
+---
+<div class="switch" role="group" aria-label={Astro.props.label}>
+  {Object.entries(systems).map(([os, name]) => <button type="button" data-show={os} aria-pressed={os === 'mac' ? 'true' : 'false'}>{name}</button>)}
+</div>

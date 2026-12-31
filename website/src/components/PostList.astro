@@ -1,0 +1,16 @@
+---
+import { translated, use, type Locale } from '../i18n'
+interface Props { locale: Locale; limit?: number; heading: 'h2' | 'h3' }
+const { locale, limit, heading: Heading } = Astro.props
+const { to } = use(locale)
+const posts = (await translated('blog', locale)).sort((a, b) => +b.entry.data.date - +a.entry.data.date || a.name.localeCompare(b.name)).slice(0, limit)
+const day = new Intl.DateTimeFormat(locale, { dateStyle: 'long', timeZone: 'UTC' })
+---
+<ul class="posts">
+  {posts.map(({ name, entry, language }) => (
+    <li>
+      <time datetime={entry.data.date.toISOString().slice(0, 10)}>{day.format(entry.data.date)}</time>
+      <div lang={language === locale ? undefined : language}><Heading><a href={to(`/blog/${name}/`)}>{entry.data.title}</a></Heading><p>{entry.data.description}</p></div>
+    </li>
+  ))}
+</ul>

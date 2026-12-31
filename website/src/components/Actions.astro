@@ -1,0 +1,13 @@
+---
+import { use, type Locale } from '../i18n'
+import { release, repo } from '../lib/site'
+interface Props { locale: Locale }
+const { t, to } = use(Astro.props.locale)
+---
+<p class="actions">
+  <a class="button only-mac" href={release.mac ?? to('/download/')}>{t.actions.mac}</a>
+  <a class="button only-windows" href={release.windows ?? to('/download/')}>{t.actions.windows}</a>
+  <a class="button only-linux" href={to('/docs/command-line/')}>{t.actions.linux}</a>
+  {release.version ? <a class="button quiet" href={to('/download/')}>{t.actions.other}</a> : <a class="button quiet" href={repo}>{t.actions.source}</a>}
+</p>
+<p class="note">{release.version ? `${t.actions.version} ${release.version}` : t.actions.unreleased}</p>

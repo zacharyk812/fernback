@@ -1,0 +1,29 @@
+---
+// A screenshot for each system: public/shots/<mac|windows>-<name>-<light|dark>.png. Linux gets a terminal.
+// With `own`, a system without a picture shows nothing. Otherwise it shows the Mac, and says so.
+import { existsSync, readFileSync } from 'node:fs'
+import { use, file, type Locale } from '../i18n'
+interface Props { locale: Locale; name: 'overview' | 'browse'; alt: string; terminal: string; own?: boolean }
+const { locale, name, alt, terminal, own } = Astro.props
+const { t } = use(locale)
+const has = (os: string) => existsSync(`public/shots/${os}-${name}-light.png`)
+const picture = (os: string) => {
+  const bytes = readFileSync(`public/shots/${os}-${name}-light.png`)
+  return { os, width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) }
+}
+const shots = (['mac', 'windows'] as const).filter(os => !own || has(os)).map(os => ({ only: os, ...picture(has(os) ? os : 'mac') }))
+const lines = terminal.split('\n')
+---
+<div class="shot">
+  {shots.map(({ only, os, width, height }) => (
+    <div class={`only-${only}`}>
+      {/* Lazy, so that nobody downloads the pictures for other systems. */}
+      <picture>
+        <source srcset={file(`/shots/${os}-${name}-dark.png`)} media="(prefers-color-scheme: dark)" />
+        <img src={file(`/shots/${os}-${name}-light.png`)} width={width} height={height} alt={alt} loading="lazy" />
+      </picture>
+      {only !== os && <p class="note">{t.home.macPicture}</p>}
+    </div>
+  ))}
+  <div class="only-linux"><pre class="terminal" lang="en" tabindex="0"><code>{lines.map((line, i) => <>{line.startsWith('$ ') || lines[i - 1]?.endsWith('\\') ? <b>{line}</b> : line}{'\n'}</>)}</code></pre></div>
+</div>
