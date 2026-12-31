@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\Fernback.Core.Tests\FakeAgentServer.cs" />
+    <Compile Include="..\Fernback.Core.Tests\RealAgent.cs" />
+    <ProjectReference Include="..\..\src\Fernback.Core\Fernback.Core.csproj" />
+  </ItemGroup>
+</Project>
