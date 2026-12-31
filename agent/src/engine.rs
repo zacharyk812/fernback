@@ -11,12 +11,50 @@ const TAG: &str = "fernback";
 /// Tags on small backups: what they build on, and the file listing their changes.
 const BASE_TAG: &str = "fernback-base:";
 const CHANGES_TAG: &str = "fernback-changes:";
+/// Tag that puts snapshots in order, since a computer's clock can be wrong.
+const NUMBER_TAG: &str = "fernback-number:";
 /// Most arguments of one kind to pass to a single restic call.
 const ARG_CHUNK: usize = 200;
 /// Most data to rewrite at once when freeing space, so backups aren't held up for hours.
 const MAX_REPACK: &str = "20G";
 /// Restic's exit code when another restic, running or crashed, has locked the backup.
 const LOCKED: i32 = 11;
+
+/// Another Fernback, or restic, is using this backup right now.
+#[derive(Debug)]
+pub struct Busy;
+
+impl std::fmt::Display for Busy {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("Fernback is already busy with this backup. Try again in a moment")
+    }
+}
+
+impl std::error::Error for Busy {}
+
+/// There is no space left on the drive being written to.
+#[derive(Debug)]
+pub struct DriveFull;
+
+impl std::fmt::Display for DriveFull {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("the backup drive is full")
+    }
+}
+
+impl std::error::Error for DriveFull {}
+
+/// There is no space to restore into. This says nothing about the backup.
+#[derive(Debug)]
+pub struct NoRoom;
+
+impl std::fmt::Display for NoRoom {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("there isn't enough free space where the files are being restored")
+    }
+}
+
+impl std::error::Error for NoRoom {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -39,6 +77,12 @@ pub struct Node {
 pub struct Snapshot {
     pub id: String,
     pub time_ns: i64,
+    /// Goes up with each backup.
+    pub number: u64,
+    /// Which computer made it.
+    pub computer: String,
+    /// What was backed up, as named on that computer. For a small backup, only what changed.
+    pub sources: Vec<String>,
     /// Set if this holds only what changed since another snapshot.
     pub partial: Option<Partial>,
 }
@@ -49,6 +93,16 @@ pub struct Partial {
     pub base: String,
     /// Name of the file inside this snapshot that lists its changes.
     pub changes: String,
+}
+
+/// What to note on a new snapshot.
+#[derive(Debug, Clone, Default)]
+pub struct Label {
+    pub number: u64,
+    /// An earlier full snapshot. Files with the same size and dates as there aren't read again.
+    pub parent: Option<String>,
+    /// Marks a backup that holds only changes.
+    pub partial: Option<Partial>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,8 +140,8 @@ pub struct ReadError {
 
 pub trait Engine {
     fn init(&self) -> Result<()>;
-    /// Backs up `targets` whole. `partial` marks a backup that holds only changes.
-    fn backup(&self, targets: &[PathBuf], excludes: &[String], partial: Option<&Partial>) -> Result<BackupOutcome>;
+    /// Backs up `targets` whole.
+    fn backup(&self, targets: &[PathBuf], excludes: &[String], label: &Label) -> Result<BackupOutcome>;
     /// Fernback's snapshots, oldest first.
     fn snapshots(&self) -> Result<Vec<Snapshot>>;
     /// Every node in a snapshot, or everything at and below `under`.
@@ -99,6 +153,8 @@ pub trait Engine {
     fn forget(&self, snapshots: &[String]) -> Result<()>;
     /// Frees the space that no snapshot needs.
     fn prune(&self) -> Result<()>;
+    /// Notes which data is really there, so that anything lost is saved again by the next full backup.
+    fn repair(&self) -> Result<()>;
     /// The contents of one small file.
     fn read(&self, snapshot: &str, path: &str) -> Result<Vec<u8>>;
     /// Restores `names`, which are paths relative to the folder `dir`, into `target`.
@@ -116,6 +172,8 @@ pub struct Restic {
     pub repo: PathBuf,
     pub cache: PathBuf,
     pub password: Password,
+    /// Tells this computer's snapshots from those of others in the same backup.
+    pub computer: String,
 }
 
 #[derive(Deserialize)]
@@ -132,6 +190,10 @@ struct RawNode {
 struct RawSnapshot {
     id: String,
     time: String,
+    #[serde(default)]
+    hostname: String,
+    #[serde(default)]
+    paths: Vec<String>,
     #[serde(default)]
     tags: Vec<String>,
 }
@@ -181,11 +243,15 @@ pub fn escape_pattern(name: &str) -> String {
     out
 }
 
+fn failure(what: &str, errors: &str) -> anyhow::Error {
+    if errors.contains("no space left on device") || errors.contains("not enough space on the disk") {
+        return anyhow::Error::new(DriveFull).context(format!("{what} failed"));
+    }
+    anyhow::anyhow!("{what} failed: {}", summarize(errors))
+}
+
 /// Restic can print pages of errors. This picks the one that made it stop.
 fn summarize(errors: &str) -> String {
-    if errors.contains("no space left on device") || errors.contains("not enough space on the disk") {
-        return "the backup drive is full".into();
-    }
     let fatal = errors.lines().rev().find(|line| message_type(line).as_deref() == Some("exit_error"));
     let json: serde_json::Value = fatal.and_then(|line| serde_json::from_str(line).ok()).unwrap_or_default();
     json["message"].as_str().map_or(errors.trim(), |message| message.trim_start_matches("Fatal: ")).to_owned()
@@ -224,7 +290,10 @@ impl Restic {
         let mut unlock = self.command();
         unlock.arg("unlock");
         self.run_once(&mut unlock, &mut |_| Ok(()))?;
-        self.run_once(&mut cmd, each)
+        match self.run_once(&mut cmd, each)? {
+            (LOCKED, _) => Err(Busy.into()),
+            result => Ok(result),
+        }
     }
 
     fn run_once(&self, cmd: &mut Command, each: &mut dyn FnMut(&str) -> Result<()>) -> Result<(i32, String)> {
@@ -256,7 +325,7 @@ impl Restic {
     fn run_ok(&self, what: &str, cmd: Command, each: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
         let (code, errors) = self.run(cmd, each)?;
         if code != 0 {
-            bail!("{what} failed: {}", summarize(&errors));
+            return Err(failure(what, &errors));
         }
         Ok(())
     }
@@ -289,11 +358,15 @@ impl Engine for Restic {
         self.run_ok("creating the backup", cmd, &mut |_| Ok(()))
     }
 
-    fn backup(&self, targets: &[PathBuf], excludes: &[String], partial: Option<&Partial>) -> Result<BackupOutcome> {
+    fn backup(&self, targets: &[PathBuf], excludes: &[String], label: &Label) -> Result<BackupOutcome> {
         let mut cmd = self.command();
-        // Grouping by tags means full backups are only ever compared with other full ones.
-        cmd.args(["backup", "--quiet", "--tag", TAG, "--group-by", "host,tags"]);
-        if let Some(Partial { base, changes }) = partial {
+        cmd.args(["backup", "--quiet", "--tag", TAG, "--host", &self.computer]);
+        cmd.arg("--tag").arg(format!("{NUMBER_TAG}{}", label.number));
+        match &label.parent {
+            Some(parent) => cmd.arg("--parent").arg(parent),
+            None => cmd.arg("--force"),
+        };
+        if let Some(Partial { base, changes }) = &label.partial {
             cmd.arg("--tag").arg(format!("{BASE_TAG}{base},{CHANGES_TAG}{changes}"));
         }
         for pattern in excludes {
@@ -316,7 +389,7 @@ impl Engine for Restic {
         })?;
         // Exit code 3 means a snapshot was made, but some files could not be read.
         let Some(summary) = summary.filter(|_| code == 0 || code == 3) else {
-            bail!("backup failed: {}", summarize(&errors));
+            return Err(failure("backup", &errors));
         };
         let mut errors: Vec<_> = errors.lines().filter_map(read_error).collect();
         if code == 3 && errors.is_empty() {
@@ -349,10 +422,17 @@ impl Engine for Restic {
                     // Never mistake a damaged small backup for a full one.
                     _ => Some(Partial { base: String::new(), changes: String::new() }),
                 };
-                Ok(Snapshot { time_ns: parse_time(&s.time)?, id: s.id, partial })
+                Ok(Snapshot {
+                    time_ns: parse_time(&s.time)?,
+                    number: tag(NUMBER_TAG).and_then(|n| n.parse().ok()).unwrap_or(0),
+                    id: s.id,
+                    computer: s.hostname,
+                    sources: s.paths,
+                    partial,
+                })
             })
             .collect::<Result<Vec<_>>>()?;
-        all.sort_by_key(|s| s.time_ns);
+        all.sort_by_key(|s| (s.number, s.time_ns));
         Ok(all)
     }
 
@@ -417,9 +497,22 @@ impl Engine for Restic {
     }
 
     fn prune(&self) -> Result<()> {
+        let prune = |max_repack| {
+            let mut cmd = self.command();
+            cmd.args(["prune", "--max-unused", "10%", "--max-repack-size", max_repack]);
+            self.run_ok("freeing space", cmd, &mut |_| Ok(()))
+        };
+        match prune(MAX_REPACK) {
+            // Rewriting files needs some space first. Deleting whole ones needs hardly any.
+            Err(error) if error.is::<DriveFull>() => prune("0"),
+            result => result,
+        }
+    }
+
+    fn repair(&self) -> Result<()> {
         let mut cmd = self.command();
-        cmd.args(["prune", "--max-unused", "10%", "--max-repack-size", MAX_REPACK]);
-        self.run_ok("freeing space", cmd, &mut |_| Ok(()))
+        cmd.args(["repair", "index"]);
+        self.run_ok("repairing the backup", cmd, &mut |_| Ok(()))
     }
 
     fn read(&self, snapshot: &str, path: &str) -> Result<Vec<u8>> {
@@ -434,13 +527,23 @@ impl Engine for Restic {
 
     fn restore(&self, snapshot: &str, dir: &str, names: &[String], target: &Path) -> Result<()> {
         for chunk in names.chunks(ARG_CHUNK) {
-            let mut cmd = self.command();
-            cmd.arg("restore").arg("--target").arg(target);
-            for name in chunk {
-                cmd.arg(format!("--include=/{}", escape_pattern(name)));
-            }
-            cmd.arg("--").arg(format!("{snapshot}:{dir}"));
-            self.run_ok("restore", cmd, &mut |_| Ok(()))?;
+            let restore = |options: &[&str]| {
+                let mut cmd = self.command();
+                cmd.arg("restore").args(options).arg("--target").arg(target);
+                for name in chunk {
+                    cmd.arg(format!("--include=/{}", escape_pattern(name)));
+                }
+                cmd.arg("--").arg(format!("{snapshot}:{dir}"));
+                self.run_ok("restore", cmd, &mut |_| Ok(()))
+            };
+            let result = match restore(&[]) {
+                // Freeing space can take an hour, and a full drive has no room for a lock. Neither should
+                // hold up a restore. Without a lock, data may be moved meanwhile, but then restic fails.
+                Err(error) if error.is::<Busy>() => restore(&["--no-lock"]).map_err(|_| Busy.into()),
+                Err(error) if error.is::<DriveFull>() => restore(&["--no-lock"]),
+                result => result,
+            };
+            result.map_err(|error| if error.is::<DriveFull>() { NoRoom.into() } else { error })?;
         }
         Ok(())
     }
@@ -461,7 +564,9 @@ mod tests {
         let fatal = r#"{"message_type":"exit_error","code":1,"message":"Fatal: wrong password"}"#;
         assert_eq!(summarize(&format!("noise\n{fatal}\n")), "wrong password");
         assert_eq!(summarize("plain text\n"), "plain text");
-        assert_eq!(summarize("write x: no space left on device"), "the backup drive is full");
+        let full = failure("backup", "write x: no space left on device");
+        assert!(full.is::<DriveFull>());
+        assert_eq!(format!("{full:#}"), "backup failed: the backup drive is full");
     }
 
     #[test]

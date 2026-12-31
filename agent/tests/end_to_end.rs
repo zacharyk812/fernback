@@ -1,7 +1,9 @@
 //! Runs against the real restic. Set FERNBACK_RESTIC, or have restic on PATH.
 
 use fernback_agent::app::{App, BackupKind, BackupReport, Profile, snapshot_path};
-use fernback_agent::engine::{BackupOutcome, Diff, Engine, Kind, Node, Partial, Password, Restic, Snapshot};
+#[cfg(target_os = "macos")]
+use fernback_agent::engine::Partial;
+use fernback_agent::engine::{BackupOutcome, Diff, Engine, Kind, Label, Node, Password, Restic, Snapshot};
 use fernback_agent::service::{Conditions, Phase, Power, Service, problems};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
@@ -9,6 +11,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
+
+mod safety;
 
 struct Setup {
     _temp: tempfile::TempDir,
@@ -33,6 +37,7 @@ impl Setup {
             repo: self.root.join("repo"),
             cache: self.root.join("cache"),
             password: Password::Value("test".into()),
+            computer: "mac".into(),
         }
     }
     fn profile(&self) -> Profile {
@@ -41,6 +46,7 @@ impl Setup {
             sources: vec![self.source.clone()],
             excludes: vec!["node_modules".into()],
             password_file: None,
+            computer: "mac".into(),
         }
     }
     fn app(&self) -> App<Restic> {
@@ -526,7 +532,7 @@ fn proof_passes_for_good_backups_and_fails_for_damaged_ones() {
 fn a_second_copy_cannot_run_at_the_same_time() {
     let s = Setup::new();
     let _app = s.app();
-    let profile = Profile { repo: s.root.join("repo"), sources: vec![], excludes: vec![], password_file: None };
+    let profile = Profile { sources: vec![], excludes: vec![], ..s.profile() };
     assert!(App::open(s.engine(), profile, &s.root.join("home")).is_err());
 }
 
@@ -612,8 +618,8 @@ impl Dates {
 /// Runs something right after each backup, before Fernback sees the result.
 struct Meddler<F: Fn()>(Restic, F, Dates);
 impl<F: Fn()> Engine for Meddler<F> {
-    fn backup(&self, t: &[PathBuf], e: &[String], p: Option<&Partial>) -> anyhow::Result<BackupOutcome> {
-        let outcome = self.0.backup(t, e, p);
+    fn backup(&self, t: &[PathBuf], e: &[String], l: &Label) -> anyhow::Result<BackupOutcome> {
+        let outcome = self.0.backup(t, e, l);
         (self.1)();
         outcome
     }
@@ -627,7 +633,6 @@ impl<F: Fn()> Engine for Meddler<F> {
             for s in &mut all {
                 s.time_ns = *seen.entry(s.id.clone()).or_insert(self.2.hour.get() * 3_600_000_000_000);
             }
-            all.sort_by_key(|s| s.time_ns);
         }
         Ok(all)
     }
@@ -645,6 +650,9 @@ impl<F: Fn()> Engine for Meddler<F> {
     }
     fn prune(&self) -> anyhow::Result<()> {
         self.0.prune()
+    }
+    fn repair(&self) -> anyhow::Result<()> {
+        self.0.repair()
     }
     fn read(&self, s: &str, p: &str) -> anyhow::Result<Vec<u8>> {
         self.0.read(s, p)
@@ -806,8 +814,9 @@ fn a_damaged_small_backup_does_not_block_others() {
     s.write("x", "1");
     let mut app = s.app();
     let first = full(&mut app);
-    let fake = Partial { base: first, changes: "missing.json".into() };
-    s.engine().backup(&[s.source.join("x")], &[], Some(&fake)).unwrap();
+    let fake = Some(Partial { base: first, changes: "missing.json".into() });
+    let label = Label { number: 2, parent: None, partial: fake };
+    s.engine().backup(&[s.source.join("x")], &[], &label).unwrap();
     s.write("x", "22");
     assert_eq!(app.backup(false).unwrap().kind, BackupKind::Changes);
     assert_eq!(app.take_warnings().len(), 1);
@@ -990,7 +999,7 @@ fn the_agent_stops_deleting_when_a_restore_test_fails() {
         let failures = &agent.status().proof_failures;
         assert!(failures.iter().any(|f| f.path == s.path("x")), "day {day}: {failures:?}");
         assert_eq!(agent.status().last_cleanup, cleaned, "deleted old backups when new ones may be bad");
-        assert!(problems(agent.status(), at(day).now)[0].contains("restore test"));
+        assert!(problems(agent.status(), at(day).now)[0].code == "restore_test_failed");
     }
     for (bytes, pack) in packs {
         fs::write(pack, bytes).unwrap();
@@ -998,4 +1007,50 @@ fn the_agent_stops_deleting_when_a_restore_test_fails() {
     agent.step(at(4)).unwrap();
     assert!(agent.status().proof_failures.is_empty(), "{:?}", agent.status().proof_failures);
     assert_eq!(agent.status().last_cleanup, Some(at(4).now));
+}
+
+#[test]
+fn a_missing_source_does_not_stop_the_others() {
+    let s = Setup::new();
+    s.write("mac/x", "1");
+    s.write("drive/photo", "precious");
+    let folder = |name: &str| s.source.join(name);
+    let dates = Dates::default();
+    dates.hour.set(11_500 * 24);
+    let profile = Profile { sources: vec![folder("mac"), folder("drive")], ..s.profile() };
+    let engine = Meddler(s.engine(), || {}, dates.clone());
+    let mut app = App::open(engine, profile, &s.root.join("home")).unwrap();
+    let first = full(&mut app);
+
+    fs::rename(folder("drive"), s.root.join("unplugged")).unwrap();
+    for day in 0..4 {
+        dates.wait(if day == 0 { 1 } else { 24 });
+        s.write("mac/x", "2".repeat(day + 2));
+        let report = app.backup(day % 2 == 0).unwrap();
+        assert!(report.unreadable.iter().any(|m| m.contains("drive")), "{:?}", report.unreadable);
+        assert_eq!(app.catalog().get(&s.path("mac/x"), None).unwrap().unwrap().size, day as u64 + 2);
+        app.cleanup(false).unwrap();
+    }
+    let photo = s.path("drive/photo");
+    let restored = app.restore(&photo, Some(&first), &s.root.join("out")).unwrap();
+    assert_eq!(fs::read(restored).unwrap(), b"precious");
+    // Nothing else changed, but it must still be reported.
+    assert!(!app.backup(false).unwrap().unreadable.is_empty());
+
+    fs::rename(s.root.join("unplugged"), folder("drive")).unwrap();
+    dates.wait(1);
+    assert!(app.backup(false).unwrap().unreadable.is_empty());
+    assert!(app.catalog().get(&photo, None).unwrap().is_some());
+}
+
+#[test]
+fn a_source_deleted_inside_another_is_just_deleted() {
+    let s = Setup::new();
+    s.write("inner/x", "1");
+    let profile = Profile { sources: vec![s.source.clone(), s.source.join("inner")], ..s.profile() };
+    let mut app = s.app_with(profile);
+    full(&mut app);
+    fs::remove_dir_all(s.source.join("inner")).unwrap();
+    assert!(app.backup(false).unwrap().unreadable.is_empty());
+    assert!(app.catalog().get(&s.path("inner/x"), None).unwrap().is_none());
 }

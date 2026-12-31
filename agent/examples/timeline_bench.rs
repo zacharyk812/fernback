@@ -35,7 +35,14 @@ fn main() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("catalog.db");
     let mut catalog = Catalog::open(&file)?;
-    let snapshot = |n: usize| Snapshot { id: format!("{n:064}"), time_ns: n as i64, partial: None };
+    let snapshot = |n: usize| Snapshot {
+        id: format!("{n:064}"),
+        time_ns: n as i64,
+        number: n as u64,
+        computer: String::new(),
+        sources: vec![],
+        partial: None,
+    };
 
     let start = Instant::now();
     catalog.add_snapshot(&snapshot(0), |put| (0..files).try_for_each(|n| put(node(n, 1))))?;

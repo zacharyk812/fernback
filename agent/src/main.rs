@@ -1,11 +1,12 @@
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Local};
 use clap::{Parser, Subcommand};
-use fernback_agent::app::{self, App, BackupKind, DEFAULT_EXCLUDES, Profile, snapshot_path};
+use fernback_agent::api::{self, Hub};
+use fernback_agent::app::{self, App, BackupKind, DEFAULT_EXCLUDES, Profile, View, snapshot_path};
 use fernback_agent::catalog::Entry;
-use fernback_agent::engine::{Engine, Kind, Password, Restic};
-use fernback_agent::plan::is_excluded;
+use fernback_agent::engine::{Kind, Restic};
 use fernback_agent::service::{self, Conditions, Phase, Service, Status};
+use fernback_agent::setup;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -33,6 +34,9 @@ enum Command {
         repo: PathBuf,
         #[arg(long)]
         password_file: Option<PathBuf>,
+        /// Carry on with the backup already in that folder, such as on a new computer
+        #[arg(long)]
+        existing: bool,
         /// Folders to back up
         #[arg(required = true)]
         sources: Vec<PathBuf>,
@@ -113,20 +117,6 @@ fn default_home() -> Result<PathBuf> {
     .context("could not find your home folder; use --home")
 }
 
-fn restic(cli_path: Option<&Path>, home: &Path, profile: &Profile) -> Result<Restic> {
-    let password = match (std::env::var("FERNBACK_PASSWORD"), &profile.password_file) {
-        (Ok(value), _) if !value.is_empty() => Password::Value(value),
-        (_, Some(file)) => Password::File(file.clone()),
-        _ => bail!("set FERNBACK_PASSWORD, or run init with --password-file"),
-    };
-    Ok(Restic {
-        binary: cli_path.unwrap_or(Path::new("restic")).to_owned(),
-        repo: profile.repo.clone(),
-        cache: home.join("cache"),
-        password,
-    })
-}
-
 fn date(ns: i64) -> String {
     DateTime::from_timestamp_nanos(ns).with_timezone(&Local).format("%Y-%m-%d %H:%M:%S").to_string()
 }
@@ -158,54 +148,65 @@ fn now() -> Result<u64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH).context("this computer's clock is wrong")?.as_secs())
 }
 
-fn run_agent(home: &Path, restic_path: Option<&Path>) -> Result<ExitCode> {
+fn run_agent(home: &Path, restic: &Path) -> Result<ExitCode> {
     // Settings are read again for each job, so changes need no restart.
     let open = || {
         let profile = app::load_profile(home)?;
-        App::open(restic(restic_path, home, &profile)?, profile, home)
+        App::open(setup::engine(restic, home, &profile)?, profile, home)
     };
     let mut agent = Service::new(home, open)?;
+    let hub = Hub::new(home, restic);
+    let changed = hub.clone();
+    agent.on_change(move || changed.status.send());
+    if let Err(error) = api::serve(hub.clone()) {
+        // Backups matter more than the window that shows them.
+        eprintln!("Apps can't connect, but backups go on: {error:#}");
+    }
     loop {
-        let before = agent.status().error.clone();
-        let connected = service::is_connected(&app::load_profile(home)?.repo);
-        agent.step(Conditions { now: now()?, connected, power: service::power })?;
-        if let Some(error) = agent.status().error.as_ref().filter(|e| before.as_ref() != Some(e)) {
-            eprintln!("{}  {error}", Local::now().format("%Y-%m-%d %H:%M:%S"));
+        let seen = hub.wake.count();
+        // An app can start the agent first, then set it up.
+        if setup::is_set_up(home) {
+            let before = agent.status().error.clone();
+            agent.order(hub.take_orders());
+            let connected = service::is_connected(&app::load_profile(home)?.repo);
+            agent.step(Conditions { now: now()?, connected, power: service::power })?;
+            if let Some(error) = agent.status().error.as_ref().filter(|e| before.as_ref() != Some(e)) {
+                eprintln!("{}  {error}", Local::now().format("%Y-%m-%d %H:%M:%S"));
+            }
         }
-        std::thread::sleep(service::TICK);
+        hub.wake.wait(seen, service::TICK);
     }
 }
 
 #[cfg(target_os = "macos")]
-fn set_up_agent(action: &AgentAction, home: &Path, restic_path: Option<&Path>, profile: &Profile) -> Result<ExitCode> {
+fn install_agent(home: &Path, restic: &Path, profile: &Profile) -> Result<ExitCode> {
     use fernback_agent::launchd;
-    if matches!(action, AgentAction::Uninstall) {
-        launchd::uninstall()?;
-        println!("The background agent is stopped. Your backups are untouched.");
-        return Ok(ExitCode::SUCCESS);
-    }
     if profile.password_file.is_none() {
         bail!("the background agent needs a password file. Run init with --password-file");
     }
-    // The agent doesn't get this terminal's PATH, so find restic now.
-    let restic = match restic_path {
-        Some(path) => path.canonicalize().with_context(|| format!("can't find {}", path.display()))?,
-        None => std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-            .map(|dir| dir.join("restic"))
-            .find(|path| path.is_file())
-            .context("can't find restic. Use --restic")?,
-    };
     let exe = std::env::current_exe()?;
     let text = |path: &Path| path.to_str().map(str::to_owned).context("path is not valid Unicode");
-    let (exe, home_text, restic) = (text(&exe)?, text(home)?, text(&restic)?);
+    let (exe, home_text, restic) = (text(&exe)?, text(home)?, text(restic)?);
     let program = [exe.as_str(), "--home", &home_text, "--restic", &restic, "agent", "run"];
     let file = launchd::install(&program, &home.join("agent.log"))?;
     println!("Backing up every hour from now on. Installed {}", file.display());
     Ok(ExitCode::SUCCESS)
 }
 
+#[cfg(target_os = "macos")]
+fn uninstall_agent() -> Result<ExitCode> {
+    fernback_agent::launchd::uninstall()?;
+    println!("The background agent is stopped. Your backups are untouched.");
+    Ok(ExitCode::SUCCESS)
+}
+
 #[cfg(not(target_os = "macos"))]
-fn set_up_agent(_: &AgentAction, _: &Path, _: Option<&Path>, _: &Profile) -> Result<ExitCode> {
+fn uninstall_agent() -> Result<ExitCode> {
+    bail!("this works only on Mac so far")
+}
+
+#[cfg(not(target_os = "macos"))]
+fn install_agent(_: &Path, _: &Path, _: &Profile) -> Result<ExitCode> {
     bail!("this works only on Mac so far. Use `fernback agent run`")
 }
 
@@ -235,55 +236,99 @@ fn show_status(home: &Path) -> Result<ExitCode> {
     }
     status.warnings.iter().for_each(|w| println!("Warning: {w}"));
     let problems = service::problems(&status, now()?);
-    problems.iter().for_each(|p| println!("PROBLEM: {p}"));
+    problems.iter().for_each(|p| println!("PROBLEM: {}", p.message));
     status.unreadable.iter().for_each(|f| println!("  {f}"));
     status.proof_failures.iter().for_each(|f| println!("  {}: {}", f.path, f.error));
     Ok(if is_running && problems.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
+/// Commands that only read. They work during a backup.
+fn look(command: Command, view: &View<Restic>) -> Result<ExitCode> {
+    match command {
+        Command::Snapshots => {
+            for s in view.catalog().snapshots()? {
+                println!("{}  {}", short(&s.id), date(s.time_ns));
+            }
+        }
+        Command::Ls { path, snapshot } => {
+            for e in view.catalog().children(&lookup(&path)?, snapshot.as_deref())? {
+                println!("{}  {}", describe(&e), e.name);
+            }
+        }
+        Command::History { path } => {
+            let versions = view.catalog().history(&lookup(&path)?)?;
+            if versions.is_empty() {
+                bail!("{} has never been backed up", path.display());
+            }
+            for e in versions {
+                let state = if e.current { "current" } else { "older" };
+                println!("{}  backed up {} to {}  {state}", describe(&e), date(e.first.time_ns), date(e.last.time_ns));
+            }
+        }
+        Command::Search { text, limit } => {
+            for e in view.catalog().search(&text, limit)? {
+                println!("{}  {}{}", describe(&e), e.path, if e.current { "" } else { "  (deleted)" });
+            }
+        }
+        Command::Restore { path, to, snapshot } => {
+            println!("Restored to {}", view.restore(&lookup(&path)?, snapshot.as_deref(), &to)?.display());
+        }
+        _ => unreachable!("handled by run"),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The full path to restic. The agent runs without this terminal's PATH and folder.
+fn find_restic(given: Option<PathBuf>) -> Result<PathBuf> {
+    if let Some(path) = given {
+        return path.canonicalize().with_context(|| format!("can't find {}", path.display()));
+    }
+    let name = if cfg!(windows) { "restic.exe" } else { "restic" };
+    let beside = std::env::current_exe()?.with_file_name(name);
+    let folders = std::env::var_os("PATH").unwrap_or_default();
+    let on_path = std::env::split_paths(&folders).map(|dir| dir.join(name));
+    let found = std::iter::once(beside).chain(on_path).find(|path| path.is_file());
+    Ok(found.context("can't find restic. Use --restic")?.canonicalize()?)
+}
+
 fn run() -> Result<ExitCode> {
     let cli = Cli::parse();
     let home = cli.home.map_or_else(default_home, Ok)?;
-    if let Command::Init { repo, password_file, sources } = cli.command {
+    if let Command::Init { repo, password_file, existing, sources } = cli.command {
         std::fs::create_dir_all(&home)?;
-        let home = home.canonicalize()?;
-        if home.join("profile.json").exists() {
-            bail!("a backup is already set up in {}", home.display());
-        }
-        let sources = sources
-            .iter()
-            .map(|s| s.canonicalize().with_context(|| format!("can't find {}", s.display())))
-            .collect::<Result<Vec<_>>>()?;
-        std::fs::create_dir_all(&repo)?;
-        let repo = repo.canonicalize()?;
-        if let Some(source) = sources.iter().find(|s| s.starts_with(&repo)) {
-            bail!("{} is inside the backup folder", source.display());
-        }
-        let excludes: Vec<_> = DEFAULT_EXCLUDES.iter().map(|s| s.to_string()).collect();
-        if let Some(source) = sources.iter().find(|s| is_excluded(s, &excludes)) {
-            bail!("{} is inside a folder that Fernback skips", source.display());
-        }
-        let password_file =
-            password_file.map(|p| p.canonicalize()).transpose().context("can't read the password file")?;
-        let profile = Profile { repo, sources, excludes, password_file };
-        restic(cli.restic.as_deref(), &home, &profile)?.init()?;
-        app::save_profile(&home, &profile)?;
+        setup::set_up(&find_restic(cli.restic)?, &home.canonicalize()?, &repo, &sources, password_file, existing)?;
         println!("Ready. Skipping: {}", DEFAULT_EXCLUDES.join(", "));
         println!("Keep your password safe. Without it, nobody can open this backup.");
         return Ok(ExitCode::SUCCESS);
     }
 
+    if matches!(cli.command, Command::Agent { action: AgentAction::Run }) {
+        std::fs::create_dir_all(&home)?;
+        return run_agent(&home.canonicalize()?, &find_restic(cli.restic)?);
+    }
+    if matches!(cli.command, Command::Agent { action: AgentAction::Uninstall }) {
+        return uninstall_agent();
+    }
     let profile = app::load_profile(&home)?;
     let home = home.canonicalize()?;
-    match &cli.command {
-        Command::Status => return show_status(&home),
-        Command::Agent { action: AgentAction::Run } => return run_agent(&home, cli.restic.as_deref()),
-        Command::Agent { action } => return set_up_agent(action, &home, cli.restic.as_deref(), &profile),
-        _ => {}
+    if matches!(cli.command, Command::Status) {
+        return show_status(&home);
     }
-    let mut app = App::open(restic(cli.restic.as_deref(), &home, &profile)?, profile, &home)?;
+    let restic = find_restic(cli.restic)?;
+    if matches!(cli.command, Command::Agent { .. }) {
+        return install_agent(&home, &restic, &profile);
+    }
+    let engine = setup::engine(&restic, &home, &profile)?;
+    if let Command::Snapshots
+    | Command::Ls { .. }
+    | Command::History { .. }
+    | Command::Search { .. }
+    | Command::Restore { .. } = cli.command
+    {
+        return look(cli.command, &View::open(engine, &home)?);
+    }
+    let mut app = App::open(engine, profile, &home)?;
     match cli.command {
-        Command::Init { .. } | Command::Status | Command::Agent { .. } => unreachable!("handled above"),
         Command::Backup { full } => {
             let report = app.backup(full)?;
             app.take_warnings().iter().for_each(|w| eprintln!("Warning: {w}"));
@@ -306,34 +351,6 @@ fn run() -> Result<ExitCode> {
                 return Ok(ExitCode::from(3));
             }
         }
-        Command::Snapshots => {
-            for s in app.catalog().snapshots()? {
-                println!("{}  {}", short(&s.id), date(s.time_ns));
-            }
-        }
-        Command::Ls { path, snapshot } => {
-            for e in app.catalog().children(&lookup(&path)?, snapshot.as_deref())? {
-                println!("{}  {}", describe(&e), e.name);
-            }
-        }
-        Command::History { path } => {
-            let versions = app.catalog().history(&lookup(&path)?)?;
-            if versions.is_empty() {
-                bail!("{} has never been backed up", path.display());
-            }
-            for e in versions {
-                let state = if e.current { "current" } else { "older" };
-                println!("{}  backed up {} to {}  {state}", describe(&e), date(e.first.time_ns), date(e.last.time_ns));
-            }
-        }
-        Command::Search { text, limit } => {
-            for e in app.catalog().search(&text, limit)? {
-                println!("{}  {}{}", describe(&e), e.path, if e.current { "" } else { "  (deleted)" });
-            }
-        }
-        Command::Restore { path, to, snapshot } => {
-            println!("Restored to {}", app.restore(&lookup(&path)?, snapshot.as_deref(), &to)?.display());
-        }
         Command::Prove { count } => {
             let proof = app.prove(count, &[])?;
             println!("{} restored and identical, {} restored but changed on disk since", proof.matched, proof.restored);
@@ -352,6 +369,9 @@ fn run() -> Result<ExitCode> {
             println!("Timeline rebuilt from {} snapshots.", app.catalog().snapshots()?.len());
         }
         Command::Cleanup { dry_run } => {
+            if !dry_run && !service::load_status(&home).proof_failures.is_empty() {
+                bail!("nothing was deleted, because some files failed their restore test. See `fernback status`");
+            }
             let known = app.catalog().snapshots()?;
             let removal = app.cleanup(dry_run)?;
             let gone: Vec<_> = removal.partial.iter().chain(&removal.full).collect();
@@ -366,6 +386,7 @@ fn run() -> Result<ExitCode> {
             }
             app.take_warnings().iter().for_each(|w| eprintln!("Warning: {w}"));
         }
+        _ => unreachable!("handled above"),
     }
     Ok(ExitCode::SUCCESS)
 }
