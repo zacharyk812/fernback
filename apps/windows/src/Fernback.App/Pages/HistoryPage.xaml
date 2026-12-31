@@ -1,0 +1,110 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="Fernback.App.Pages.HistoryPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:models="using:Fernback.Core.Models">
+    <ScrollViewer>
+        <StackPanel MaxWidth="{StaticResource PageWidth}" Padding="{StaticResource PagePadding}">
+            <TextBlock
+                Style="{StaticResource PageTitleStyle}"
+                Text="{x:Bind Model.Name, Mode=OneWay}"
+                TextTrimming="CharacterEllipsis"
+                TextWrapping="NoWrap" />
+            <TextBlock
+                Margin="0,4,0,0"
+                IsTextSelectionEnabled="True"
+                Style="{StaticResource SecondaryBodyStyle}"
+                Text="{x:Bind Model.Location, Mode=OneWay}" />
+            <TextBlock Style="{StaticResource SectionTitleStyle}" Text="{x:Bind Model.Count, Mode=OneWay}" />
+            <StackPanel
+                MaxWidth="400"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center"
+                Spacing="12"
+                Visibility="{x:Bind Model.Loader.IsPreparing, Mode=OneWay}">
+                <ProgressRing AutomationProperties.AccessibilityView="Raw" IsActive="{x:Bind Model.Loader.IsPreparing, Mode=OneWay}" />
+                <TextBlock
+                    AutomationProperties.LiveSetting="Polite"
+                    HorizontalTextAlignment="Center"
+                    Style="{StaticResource SecondaryBodyStyle}"
+                    Text="Getting your backups ready. This can take a few minutes." />
+            </StackPanel>
+            <InfoBar
+                Title="Couldn't show the versions"
+                IsClosable="False"
+                IsOpen="{x:Bind Model.Loader.HasError, Mode=OneWay}"
+                Message="{x:Bind Model.Loader.Error, Mode=OneWay}"
+                Severity="Error" />
+
+            <ItemsControl
+                AutomationProperties.Name="Versions, newest first"
+                IsTabStop="False"
+                ItemsSource="{x:Bind Model.Versions, Mode=OneWay}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="models:VersionItem">
+                        <Grid
+                            AutomationProperties.Name="{x:Bind ToString()}"
+                            Background="Transparent"
+                            ColumnSpacing="12"
+                            ContextRequested="OnContextRequested">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="16" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <!-- A stem that joins the versions. -->
+                            <Rectangle
+                                Width="2"
+                                HorizontalAlignment="Center"
+                                Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                            <Ellipse
+                                Width="10"
+                                Height="10"
+                                Fill="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                            <Border
+                                Grid.Column="1"
+                                Margin="0,2"
+                                Style="{StaticResource RowCardStyle}">
+                                <Grid ColumnSpacing="16">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <TextBlock Text="{x:Bind Title}" />
+                                            <Border
+                                                Padding="6,0,6,1"
+                                                VerticalAlignment="Center"
+                                                Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                                BorderThickness="1"
+                                                CornerRadius="{ThemeResource ControlCornerRadius}"
+                                                Visibility="{x:Bind HasBadge}">
+                                                <TextBlock Style="{StaticResource CaptionTextBlockStyle}" Text="{x:Bind Badge}" />
+                                            </Border>
+                                        </StackPanel>
+                                        <TextBlock Style="{StaticResource SecondaryCaptionStyle}" Text="{x:Bind Seen}" />
+                                    </StackPanel>
+                                    <TextBlock
+                                        Grid.Column="1"
+                                        VerticalAlignment="Center"
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                        Text="{x:Bind Size}" />
+                                    <Button
+                                        Grid.Column="2"
+                                        AutomationProperties.Name="{x:Bind RestoreName}"
+                                        Click="OnRestore"
+                                        Content="Restore"
+                                        ToolTipService.ToolTip="Restore to a folder you choose"
+                                        DataContext="{x:Bind}" />
+                                </Grid>
+                            </Border>
+                        </Grid>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

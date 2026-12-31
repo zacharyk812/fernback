@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="Fernback.App.Controls.TimelineBar"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Fernback.App.Controls">
+    <Border
+        Padding="36,8,36,8"
+        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+        BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+        BorderThickness="0,1,0,0">
+        <Grid RowSpacing="4">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <Grid ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock
+                        x:Name="Position"
+                        Style="{StaticResource SecondaryCaptionStyle}"
+                        TextTrimming="CharacterEllipsis"
+                        TextWrapping="NoWrap" />
+                    <Grid x:Name="Legend" ColumnSpacing="6" Visibility="Collapsed">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Ellipse
+                            Width="5"
+                            Height="5"
+                            Fill="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                        <TextBlock
+                            x:Name="LegendText"
+                            Grid.Column="1"
+                            Style="{StaticResource SecondaryCaptionStyle}"
+                            TextTrimming="CharacterEllipsis"
+                            TextWrapping="NoWrap" />
+                    </Grid>
+                </StackPanel>
+                <Grid Grid.Column="1" Width="288">
+                    <Button
+                        x:Name="EarlierButton"
+                        HorizontalAlignment="Left"
+                        AutomationProperties.AcceleratorKey="Alt+Page Up"
+                        AutomationProperties.Name="Earlier backup"
+                        Click="OnEarlier"
+                        Style="{StaticResource SubtleButtonStyle}"
+                        ToolTipService.ToolTip="Earlier backup (Alt+Page Up)">
+                        <Button.KeyboardAccelerators>
+                            <KeyboardAccelerator Key="PageUp" Modifiers="Menu" />
+                        </Button.KeyboardAccelerators>
+                        <FontIcon FontSize="12" Glyph="&#xE76B;" />
+                    </Button>
+                    <DropDownButton
+                        x:Name="DayButton"
+                        HorizontalAlignment="Center"
+                        AccessKey="D"
+                        Background="Transparent"
+                        BorderBrush="Transparent"
+                        ToolTipService.ToolTip="Go to a day">
+                        <DropDownButton.Flyout>
+                            <Flyout Opening="OnCalendarOpening" Placement="Top">
+                                <CalendarView
+                                    x:Name="Calendar"
+                                    AutomationProperties.Name="Days with backups"
+                                    CalendarViewDayItemChanging="OnDayChanging"
+                                    IsTodayHighlighted="True"
+                                    SelectedDatesChanged="OnDayPicked" />
+                            </Flyout>
+                        </DropDownButton.Flyout>
+                        <TextBlock x:Name="Moment" AutomationProperties.LiveSetting="Polite" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                    </DropDownButton>
+                    <Button
+                        x:Name="LaterButton"
+                        HorizontalAlignment="Right"
+                        AutomationProperties.AcceleratorKey="Alt+Page Down"
+                        AutomationProperties.Name="Later backup"
+                        Click="OnLater"
+                        Style="{StaticResource SubtleButtonStyle}"
+                        ToolTipService.ToolTip="Later backup (Alt+Page Down)">
+                        <Button.KeyboardAccelerators>
+                            <KeyboardAccelerator Key="PageDown" Modifiers="Menu" />
+                        </Button.KeyboardAccelerators>
+                        <FontIcon FontSize="12" Glyph="&#xE76C;" />
+                    </Button>
+                </Grid>
+                <Button
+                    x:Name="LatestButton"
+                    Grid.Column="2"
+                    HorizontalAlignment="Right"
+                    Click="OnLatest"
+                    Content="Latest backup" />
+            </Grid>
+
+            <controls:TimelineTrack x:Name="Track" Grid.Row="1" />
+        </Grid>
+    </Border>
+</UserControl>

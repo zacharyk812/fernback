@@ -1,0 +1,217 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="Fernback.App.Pages.SettingsPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer>
+        <StackPanel
+            MaxWidth="{StaticResource PageWidth}"
+            Padding="{StaticResource PagePadding}"
+            Spacing="4">
+            <TextBlock Style="{StaticResource PageTitleStyle}" Text="Settings" />
+
+            <TextBlock Style="{StaticResource SectionTitleStyle}" Text="Backup" />
+            <InfoBar
+                Title="Couldn't save that change"
+                IsClosable="False"
+                IsOpen="{x:Bind Model.HasError, Mode=OneWay}"
+                Message="{x:Bind Model.Error, Mode=OneWay}"
+                Severity="Error" />
+            <Border Style="{StaticResource RowCardStyle}">
+                <Grid ColumnSpacing="16">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="20" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <FontIcon FontSize="20" Glyph="&#xEDA2;" />
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                        <TextBlock Text="Backup folder" />
+                        <TextBlock Style="{StaticResource SecondaryCaptionStyle}" Text="{x:Bind Model.Repo, Mode=OneWay}" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <Expander
+                x:Name="Folders"
+                HorizontalAlignment="Stretch"
+                HorizontalContentAlignment="Stretch"
+                AutomationProperties.Name="Folders to back up"
+                IsExpanded="True">
+                <Expander.Header>
+                    <Grid Padding="0,12" ColumnSpacing="16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="20" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <FontIcon FontSize="20" Glyph="&#xE8B7;" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="Folders to back up" />
+                            <TextBlock Style="{StaticResource SecondaryCaptionStyle}" Text="{x:Bind Model.SourcesText, Mode=OneWay}" />
+                        </StackPanel>
+                        <Button
+                            x:Name="AddFolderButton"
+                            Grid.Column="2"
+                            Click="{x:Bind AddFolder}"
+                            Content="Add a folder"
+                            IsEnabled="{x:Bind Model.CanEdit, Mode=OneWay}" />
+                    </Grid>
+                </Expander.Header>
+                <ItemsControl IsTabStop="False" ItemsSource="{x:Bind Model.Sources, Mode=OneWay}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="x:String">
+                            <Grid Padding="36,2,0,2" ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock
+                                    VerticalAlignment="Center"
+                                    Text="{x:Bind}"
+                                    TextTrimming="CharacterEllipsis" />
+                                <Button
+                                    Grid.Column="1"
+                                    Click="OnRemoveSource"
+                                    Loaded="OnRemoveLoaded"
+                                    Style="{StaticResource SubtleButtonStyle}"
+                                    Tag="{x:Bind}"
+                                    ToolTipService.ToolTip="Stop backing up">
+                                    <FontIcon FontSize="14" Glyph="&#xE711;" />
+                                </Button>
+                            </Grid>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </Expander>
+
+            <Expander
+                HorizontalAlignment="Stretch"
+                HorizontalContentAlignment="Stretch"
+                AutomationProperties.Name="Skipped items">
+                <Expander.Header>
+                    <Grid Padding="0,12" ColumnSpacing="16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="20" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <FontIcon FontSize="20" Glyph="&#xECE4;" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="Skipped items" />
+                            <TextBlock Style="{StaticResource SecondaryCaptionStyle}" Text="{x:Bind Model.ExcludesText, Mode=OneWay}" />
+                        </StackPanel>
+                    </Grid>
+                </Expander.Header>
+                <StackPanel Spacing="8">
+                    <ItemsControl IsTabStop="False" ItemsSource="{x:Bind Model.Excludes, Mode=OneWay}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="x:String">
+                                <Grid Padding="36,2,0,2" ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock VerticalAlignment="Center" Text="{x:Bind}" />
+                                    <Button
+                                        Grid.Column="1"
+                                        Click="OnRemoveExclude"
+                                        Loaded="OnRemoveLoaded"
+                                        Style="{StaticResource SubtleButtonStyle}"
+                                        Tag="{x:Bind}"
+                                        ToolTipService.ToolTip="Stop skipping">
+                                        <FontIcon FontSize="14" Glyph="&#xE711;" />
+                                    </Button>
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <StackPanel Margin="36,0,0,0" Orientation="Horizontal" Spacing="8">
+                        <TextBox
+                            x:Name="NewExclude"
+                            Width="260"
+                            AutomationProperties.Name="Name to skip"
+                            KeyDown="OnExcludeKeyDown"
+                            PlaceholderText="File or folder name" />
+                        <Button
+                            Click="{x:Bind AddExclude}"
+                            Content="Skip this name"
+                            IsEnabled="{x:Bind Model.CanEdit, Mode=OneWay}" />
+                    </StackPanel>
+                    <TextBlock
+                        Margin="36,0,0,0"
+                        Style="{StaticResource SecondaryCaptionStyle}"
+                        Text="Use a whole name, such as node_modules. Anything with that name isn't backed up." />
+                </StackPanel>
+            </Expander>
+
+            <TextBlock Style="{StaticResource SectionTitleStyle}" Text="App" />
+            <Border Style="{StaticResource RowCardStyle}">
+                <Grid ColumnSpacing="16">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="20" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <FontIcon FontSize="20" Glyph="&#xE790;" />
+                    <TextBlock Grid.Column="1" VerticalAlignment="Center" Text="App theme" />
+                    <ComboBox
+                        x:Name="Theme"
+                        Grid.Column="2"
+                        MinWidth="180"
+                        VerticalAlignment="Center"
+                        AutomationProperties.Name="App theme"
+                        SelectionChanged="OnThemeChanged">
+                        <x:String>Use system setting</x:String>
+                        <x:String>Light</x:String>
+                        <x:String>Dark</x:String>
+                    </ComboBox>
+                </Grid>
+            </Border>
+            <Border Style="{StaticResource RowCardStyle}">
+                <Grid ColumnSpacing="16">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="20" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <FontIcon FontSize="20" Glyph="&#xEA8F;" />
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                        <TextBlock Text="Keep Fernback in the notification area" TextWrapping="Wrap" />
+                        <TextBlock Style="{StaticResource SecondaryCaptionStyle}" Text="Tells you about problems after you close the window. Backups run either way." />
+                    </StackPanel>
+                    <ToggleSwitch
+                        x:Name="KeepIcon"
+                        Grid.Column="2"
+                        AutomationProperties.Name="Keep Fernback in the notification area"
+                        MinWidth="0"
+                        OffContent=""
+                        OnContent=""
+                        Toggled="OnKeepIconToggled" />
+                </Grid>
+            </Border>
+
+            <TextBlock Style="{StaticResource SectionTitleStyle}" Text="About" />
+            <Border Style="{StaticResource RowCardStyle}">
+                <Grid ColumnSpacing="16">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="20" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Image
+                        Width="20"
+                        Height="20"
+                        AutomationProperties.AccessibilityView="Raw"
+                        Source="ms-appx:///Assets/Fernback.png" />
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                        <TextBlock x:Name="AppVersion" />
+                        <TextBlock Style="{StaticResource SecondaryCaptionStyle}" Text="Everything grows back. Free and open source, under the Mozilla Public License 2.0." />
+                    </StackPanel>
+                    <HyperlinkButton
+                        Grid.Column="2"
+                        Content="Project page"
+                        NavigateUri="https://github.com/zacharyk812/fernback" />
+                </Grid>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

@@ -1,0 +1,167 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="Fernback.App.Pages.SetupPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:models="using:Fernback.Core.Models">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <ScrollViewer>
+            <StackPanel
+                MaxWidth="640"
+                Padding="24,24,24,24"
+                IsHitTestVisible="{x:Bind Model.IsReady, Mode=OneWay}">
+                <TextBlock Style="{StaticResource PageTitleStyle}" Text="Set up your backup" />
+                <TextBlock
+                    Margin="0,4,0,0"
+                    Style="{StaticResource SecondaryBodyStyle}"
+                    Text="Fernback saves your files every hour, so you can go back to any version." />
+
+                <TextBlock Style="{StaticResource SectionTitleStyle}" Text="Where to keep it" />
+                <Border Style="{StaticResource CardStyle}">
+                    <StackPanel Spacing="8">
+                        <ListView
+                            x:Name="Drives"
+                            Margin="-12,-8"
+                            AutomationProperties.Name="Drives"
+                            ItemsSource="{x:Bind Model.Drives}"
+                            SelectionChanged="OnDriveChanged"
+                            Visibility="{x:Bind Model.HasDrives}">
+                            <ListView.ItemTemplate>
+                                <DataTemplate x:DataType="models:DriveChoice">
+                                    <Grid
+                                        Padding="0,10"
+                                        AutomationProperties.Name="{x:Bind ToString()}"
+                                        ColumnSpacing="12">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <FontIcon FontSize="20" Glyph="&#xEDA2;" />
+                                        <StackPanel Grid.Column="1">
+                                            <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Style="{StaticResource SecondaryCaptionStyle}" Text="{x:Bind Space}" />
+                                        </StackPanel>
+                                    </Grid>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+                        <TextBlock
+                            x:Name="NoDrives"
+                            Style="{StaticResource SecondaryBodyStyle}"
+                            Text="No external drive found. Connect one, then open Fernback again, or choose a folder."
+                            Visibility="Collapsed" />
+                        <Grid Margin="0,8,0,0" ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock
+                                VerticalAlignment="Center"
+                                Style="{StaticResource SecondaryBodyStyle}"
+                                Text="{x:Bind Model.RepoText, Mode=OneWay}" />
+                            <Button
+                                Grid.Column="1"
+                                Click="{x:Bind ChooseRepo}"
+                                Content="Choose a folder" />
+                        </Grid>
+                        <InfoBar
+                            Title="That's the same drive as your files"
+                            IsClosable="False"
+                            IsOpen="{x:Bind Model.IsOnSameDrive, Mode=OneWay}"
+                            Message="If the drive fails, you'd lose both. Use a separate drive if you can."
+                            Severity="Warning" />
+                    </StackPanel>
+                </Border>
+
+                <TextBlock Style="{StaticResource SectionTitleStyle}" Text="What to back up" />
+                <Border Style="{StaticResource CardStyle}">
+                    <StackPanel Spacing="8">
+                        <ItemsControl Margin="0,-6,0,0" IsTabStop="False" ItemsSource="{x:Bind Model.Folders}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="models:FolderChoice">
+                                    <CheckBox
+                                        AutomationProperties.Name="{x:Bind Label}"
+                                        Click="OnFolderClick"
+                                        IsChecked="{x:Bind IsIncluded, Mode=TwoWay}">
+                                        <StackPanel>
+                                            <TextBlock Text="{x:Bind Name}" />
+                                            <TextBlock
+                                                Style="{StaticResource SecondaryCaptionStyle}"
+                                                Text="{x:Bind Path}"
+                                                TextTrimming="CharacterEllipsis"
+                                                TextWrapping="NoWrap" />
+                                        </StackPanel>
+                                    </CheckBox>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <Button Click="{x:Bind AddFolder}" Content="Add a folder" />
+                    </StackPanel>
+                </Border>
+
+                <TextBlock Style="{StaticResource SectionTitleStyle}" Text="Password" />
+                <Border Style="{StaticResource CardStyle}">
+                    <StackPanel Spacing="12">
+                        <TextBlock Style="{StaticResource SecondaryBodyStyle}" Text="Your backup is encrypted. You need this password to open it on another computer." />
+                        <PasswordBox
+                            x:Name="Password"
+                            MaxWidth="320"
+                            HorizontalAlignment="Left"
+                            Width="320"
+                            Header="Password" />
+                        <PasswordBox
+                            x:Name="Confirmation"
+                            MaxWidth="320"
+                            HorizontalAlignment="Left"
+                            Width="320"
+                            Header="Type it again" />
+                        <InfoBar
+                            Title="Nobody can recover this password"
+                            IsClosable="False"
+                            IsOpen="True"
+                            Message="Without it, your backup can't be opened by you, by us, or by anyone else. Keep it in a password manager, or write it down and store it somewhere safe."
+                            Severity="Warning" />
+                        <CheckBox x:Name="Understands" Content="I've saved my password somewhere safe" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+
+        <Border
+            Grid.Row="1"
+            Padding="24,16"
+            Background="{ThemeResource LayerOnMicaBaseAltFillColorDefaultBrush}"
+            BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+            BorderThickness="0,1,0,0">
+            <Grid MaxWidth="592" ColumnSpacing="16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <InfoBar
+                    IsClosable="False"
+                    IsOpen="{x:Bind Model.HasError, Mode=OneWay}"
+                    Message="{x:Bind Model.Error, Mode=OneWay}"
+                    Severity="Error" />
+                <ProgressRing
+                    Grid.Column="1"
+                    Width="24"
+                    Height="24"
+                    AutomationProperties.Name="Setting up your backup"
+                    IsActive="{x:Bind Model.IsBusy, Mode=OneWay}" />
+                <Button
+                    Grid.Column="2"
+                    VerticalAlignment="Center"
+                    Click="{x:Bind Start}"
+                    Content="Start backing up"
+                    IsEnabled="{x:Bind Model.IsReady, Mode=OneWay}"
+                    Style="{StaticResource AccentButtonStyle}" />
+            </Grid>
+        </Border>
+    </Grid>
+</Page>

@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="Fernback.App.Pages.SearchPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Fernback.App.Controls">
+    <Grid Padding="36,24,36,0">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <TextBlock
+            Style="{StaticResource PageTitleStyle}"
+            Text="{x:Bind Model.Title, Mode=OneWay}"
+            TextTrimming="CharacterEllipsis"
+            TextWrapping="NoWrap" />
+        <TextBlock
+            Grid.Row="1"
+            Margin="0,4,0,8"
+            AutomationProperties.LiveSetting="Polite"
+            Style="{StaticResource SecondaryBodyStyle}"
+            Text="{x:Bind Model.Count, Mode=OneWay}" />
+        <controls:EntryList
+            x:Name="Results"
+            Grid.Row="2"
+            FolderOpened="OnFolderOpened"
+            Visibility="{x:Bind Model.HasResults, Mode=OneWay}" />
+        <StackPanel
+            Grid.Row="2"
+            MaxWidth="400"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Center"
+            Spacing="12"
+            Visibility="{x:Bind Model.IsEmpty, Mode=OneWay}">
+            <FontIcon
+                AutomationProperties.AccessibilityView="Raw"
+                FontSize="32"
+                Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                Glyph="&#xE721;" />
+            <TextBlock
+                HorizontalTextAlignment="Center"
+                Style="{StaticResource SecondaryBodyStyle}"
+                Text="No file or folder in your backup has that name. Try fewer letters." />
+        </StackPanel>
+        <StackPanel
+            Grid.Row="2"
+            MaxWidth="400"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Center"
+            Spacing="12"
+            Visibility="{x:Bind Model.Loader.IsPreparing, Mode=OneWay}">
+            <ProgressRing AutomationProperties.AccessibilityView="Raw" IsActive="{x:Bind Model.Loader.IsPreparing, Mode=OneWay}" />
+            <TextBlock
+                AutomationProperties.LiveSetting="Polite"
+                HorizontalTextAlignment="Center"
+                Style="{StaticResource SecondaryBodyStyle}"
+                Text="Getting your backups ready. This can take a few minutes." />
+        </StackPanel>
+        <InfoBar
+            Title="Couldn't search"
+            Grid.Row="2"
+            VerticalAlignment="Top"
+            IsClosable="False"
+            IsOpen="{x:Bind Model.Loader.HasError, Mode=OneWay}"
+            Message="{x:Bind Model.Loader.Error, Mode=OneWay}"
+            Severity="Error" />
+    </Grid>
+</Page>
