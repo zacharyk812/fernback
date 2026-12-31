@@ -9,7 +9,7 @@ export default {
   home: {
     title: 'Fernback: copias de seguridad de código abierto para Mac y Windows',
     description: 'Copias de seguridad cifradas cada hora en tu propio disco, probadas todos los días.',
-    heading: 'Todo vuelve a brotar.',
+    heading: 'Copias de seguridad<br>facilísimas <small>(pero potentes)</small>',
     lead: 'Fernback guarda tus archivos cada hora y te deja volver a cualquier versión.',
     leadFor: {
       mac: 'Es una app de copias de seguridad de código abierto, hecha para sentirse como en casa en tu Mac.',

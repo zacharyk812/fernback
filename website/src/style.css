@@ -88,11 +88,13 @@ footer a:hover { color: var(--ink) }
 
 /* Home */
 .home section { padding-block: clamp(64px, 9vw, 120px) }
-.home h1 { font-size: clamp(44px, 8vw, 96px); letter-spacing: -.04em; line-height: 1 }
+.home h1 { font-size: clamp(26px, 8.1vw, 90px); letter-spacing: -.04em; line-height: 1 }
+.home h1 small { display: inline-block; width: min-content; margin-left: .15em; hyphens: none; font-size: max(.27em, 14px); font-weight: 600; letter-spacing: -.02em; line-height: 1.1; text-align: left; vertical-align: .55em; color: var(--fern) }
 .home h2 { font-size: clamp(32px, 4.4vw, 52px); letter-spacing: -.035em; line-height: 1.05 }
-:lang(ja) .home h1 { font-size: clamp(26px, 8.2vw, 76px); letter-spacing: -.02em; line-height: 1.25 }
+:lang(ja) .home h1 small { width: auto }
+:lang(ja) .home h1 { font-size: clamp(24px, 7.4vw, 76px); letter-spacing: -.02em; line-height: 1.25 }
 :lang(ja) .home h2 { font-size: clamp(27px, 3.4vw, 40px); letter-spacing: 0; line-height: 1.35 }
-.home .hero { padding-block: clamp(40px, 7vw, 88px) 0; text-align: center }
+.home .hero { padding-block: clamp(36px, 5vw, 60px) 0; text-align: center }
 .hero .lead { margin-inline: auto; max-width: 34em; text-wrap: balance }
 .hero .actions, .end .actions { justify-content: center }
 .hero .switch { margin-top: 28px }

@@ -9,7 +9,7 @@ export default {
   home: {
     title: 'Fernback : sauvegarde open source pour Mac et Windows',
     description: 'Des sauvegardes chiffrées, toutes les heures, sur votre propre disque, et testées chaque jour.',
-    heading: 'Tout repousse.',
+    heading: 'La sauvegarde<br>bête comme chou <small>(mais puissante)</small>',
     lead: 'Fernback sauvegarde vos fichiers toutes les heures et vous permet de revenir à n’importe quelle version.',
     leadFor: {
       mac: 'C’est une app de sauvegarde open source, conçue pour être chez elle sur votre Mac.',

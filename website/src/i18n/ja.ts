@@ -9,7 +9,7 @@ export default {
   home: {
     title: 'Fernback：MacとWindowsのためのオープンソースのバックアップ',
     description: '自分のドライブに、1時間ごとに暗号化してバックアップ。毎日テストします。',
-    heading: 'すべて、また芽吹く。',
+    heading: 'あきれるほど簡単な <small>（でもパワフルな）</small><br>バックアップ。',
     lead: 'Fernbackはファイルを1時間ごとに保存し、どのバージョンにも戻れるようにします。',
     leadFor: {
       mac: 'Macになじむように作られた、オープンソースのバックアップアプリです。',
