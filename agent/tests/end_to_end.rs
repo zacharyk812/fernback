@@ -3,7 +3,7 @@
 #[cfg(unix)]
 use fernback_agent::app::BackupReport;
 use fernback_agent::app::{App, BackupKind, Profile, snapshot_path};
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 use fernback_agent::engine::Partial;
 use fernback_agent::engine::{BackupOutcome, Diff, Engine, Kind, Label, Node, Password, Restic, Snapshot};
 use fernback_agent::service::{Conditions, Phase, Power, Service, problems};
@@ -43,6 +43,7 @@ impl Setup {
             cache: self.root.join("cache"),
             password: Password::Value("test".into()),
             computer: "mac".into(),
+            on_progress: None,
         }
     }
     fn profile(&self) -> Profile {
@@ -1066,4 +1067,35 @@ fn a_source_deleted_inside_another_is_just_deleted() {
     fs::remove_dir_all(s.source.join("inner")).unwrap();
     assert!(app.backup(false).unwrap().unreadable.is_empty());
     assert!(app.catalog().get(&s.path("inner/x"), None).unwrap().is_none());
+}
+
+/// A stand-in for restic, since a real backup would need to be big to be slow enough.
+#[cfg(unix)]
+#[test]
+fn a_full_backup_tells_how_far_it_is() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Setup::new();
+    let binary = s.root.join("restic");
+    let script = r#"#!/bin/sh
+[ "$RESTIC_PROGRESS_FPS" = 1 ] && echo '{"message_type":"status","seconds_remaining":5,"total_files":4,"files_done":1,"total_bytes":40,"bytes_done":10}'
+echo '{"message_type":"summary","snapshot_id":"abc","total_files_processed":4,"data_added":40}'
+"#;
+    fs::write(&binary, script).unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+    let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let listener = told.clone();
+    let on_progress: fernback_agent::engine::OnProgress =
+        std::sync::Arc::new(move |progress| listener.lock().unwrap().push(progress));
+    let engine = Restic { binary, on_progress: Some(on_progress), ..s.engine() };
+
+    engine.backup(std::slice::from_ref(&s.source), &[], &Label::default()).unwrap();
+    let seen = std::mem::take(&mut *told.lock().unwrap());
+    assert_eq!(seen.len(), 2);
+    let progress = seen[0].as_ref().unwrap();
+    assert_eq!((progress.bytes, progress.total_bytes, progress.seconds_left), (10, Some(40), Some(5)));
+    assert!(seen[1].is_none(), "the bar must go away when the backup ends");
+
+    let partial = Some(Partial { base: "a".into(), changes: "b".into() });
+    engine.backup(std::slice::from_ref(&s.source), &[], &Label { partial, ..Label::default() }).unwrap();
+    assert!(told.lock().unwrap().is_empty(), "small backups needn't count files first");
 }

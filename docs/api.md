@@ -40,6 +40,13 @@ Reading and restoring work during a backup. While the timeline is still being pu
   "isSetUp": true,             // if false, only `apiVersion` and `phase` mean anything
   "phase": "idle",             // idle, backing_up, proving, cleaning_up,
                                // waiting_for_drive, waiting_for_power, waiting_to_retry
+  "progress": {                // only during a full backup, such as the first one; else null
+    "files": 1200,             // looked at so far, changed or not
+    "bytes": 48000000,
+    "totalFiles": 90000,       // null while still counting: show a bar without an amount
+    "totalBytes": 61000000000,
+    "secondsLeft": 1900        // a rough guess, null if there is none
+  },
   "repo": "/Volumes/Backup/Fernback",
   "isConnected": true,         // the backup drive is there
   "driveFree": 812000000000,   // null if not connected
