@@ -5,6 +5,26 @@ description: Find an old version of a file or folder, and get a copy back.
 
 Restoring makes a copy. It never overwrites or changes anything that's already there. If the name is taken, Fernback adds “(restored)” to the copy.
 
+## In the app
+
+<div class="only-mac">
+
+1. Open a folder in the sidebar, or search for a file
+2. Drag the timeline to an earlier day, or pick one under **Go Back To**
+3. Select what you want back. **Versions** shows every version of a file
+4. Choose **Restore…**, then the folder to put it in
+
+</div>
+
+<div class="only-windows">
+
+1. Open a folder in the sidebar, or search for a file
+2. Drag the timeline to an earlier day, or pick one under **Go back to**
+3. Select what you want back. **Version history** shows every version of a file
+4. Choose **Restore**, then the folder to put it in
+
+</div>
+
 ## Find it
 
 - **Browse** your folders as they were at an earlier time

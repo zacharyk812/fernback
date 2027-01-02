@@ -9,7 +9,7 @@ Fernback copie vos fichiers sur un disque qui vous appartient, toutes les heures
 
 ## Ce qu’il vous faut
 
-- Un Mac, un PC Windows ou Linux. L’app Mac arrive en premier, puis celle pour Windows. Sous Linux, Fernback fonctionne pour l’instant dans le terminal
+- Un Mac, un PC Windows ou Linux. Sous Linux, Fernback fonctionne pour l’instant dans le terminal
 - Un disque externe avec plus d’espace libre que n’en occupent les fichiers à sauvegarder. Le double est confortable
 - Un mot de passe que vous ne perdrez pas
 
@@ -22,7 +22,7 @@ Fernback copie vos fichiers sur un disque qui vous appartient, toutes les heures
 
 > Personne ne peut ouvrir la sauvegarde sans le mot de passe, pas même les personnes qui créent Fernback. Notez-le et gardez-le ailleurs que sur cet ordinateur.
 
-La première sauvegarde copie tout : c’est donc la plus longue. Ensuite, Fernback n’enregistre que ce qui a changé.
+La première sauvegarde copie tout : c’est donc la plus longue. L’app indique où elle en est, et vous pouvez continuer à utiliser votre ordinateur. Ensuite, Fernback n’enregistre que ce qui a changé.
 
 ## Vérifier que tout fonctionne
 

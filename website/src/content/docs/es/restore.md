@@ -5,6 +5,26 @@ description: Encuentra una versión antigua de un archivo o una carpeta y recupe
 
 Restaurar crea una copia. Nunca sobrescribe ni cambia nada de lo que ya está ahí. Si el nombre ya existe, Fernback añade “(restored)” a la copia.
 
+## En la app
+
+<div class="only-mac">
+
+1. Abre una carpeta en la barra lateral o busca un archivo
+2. Arrastra la línea de tiempo a un día anterior o elige uno en **Go Back To**
+3. Selecciona lo que quieres recuperar. **Versions** muestra cada versión de un archivo
+4. Elige **Restore…** y luego la carpeta donde ponerlo
+
+</div>
+
+<div class="only-windows">
+
+1. Abre una carpeta en la barra lateral o busca un archivo
+2. Arrastra la línea de tiempo a un día anterior o elige uno en **Go back to**
+3. Selecciona lo que quieres recuperar. **Version history** muestra cada versión de un archivo
+4. Elige **Restore** y luego la carpeta donde ponerlo
+
+</div>
+
 ## Encuéntralo
 
 - **Explora** tus carpetas tal como estaban en un momento anterior

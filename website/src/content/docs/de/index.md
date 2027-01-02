@@ -9,7 +9,7 @@ Fernback kopiert deine Dateien jede Stunde auf ein Laufwerk, das dir gehört, un
 
 ## Was du brauchst
 
-- Einen Mac, einen Windows-PC oder Linux. Zuerst kommt die Mac-App, dann Windows. Unter Linux läuft Fernback vorerst im Terminal
+- Einen Mac, einen Windows-PC oder Linux. Unter Linux läuft Fernback vorerst im Terminal
 - Ein externes Laufwerk mit mehr freiem Platz, als die Dateien belegen, die du sichern willst. Mit doppelt so viel hast du genug Spielraum
 - Ein Passwort, das du nicht verlierst
 
@@ -22,7 +22,7 @@ Fernback kopiert deine Dateien jede Stunde auf ein Laufwerk, das dir gehört, un
 
 > Ohne das Passwort kann niemand das Backup öffnen, auch nicht die Menschen, die Fernback machen. Schreib es auf und bewahr es woanders auf als auf diesem Computer.
 
-Das erste Backup kopiert alles und dauert deshalb am längsten. Danach sichert Fernback nur, was sich geändert hat.
+Das erste Backup kopiert alles und dauert deshalb am längsten. Die App zeigt, wie weit es ist, und du kannst den Computer weiter benutzen. Danach sichert Fernback nur, was sich geändert hat.
 
 ## Prüfen, ob es funktioniert
 

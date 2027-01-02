@@ -16,5 +16,9 @@
     "astro": "^7.5.5",
     "pagefind": "^1.6.0",
     "sharp": "^0.35.6"
+  },
+  "overrides": {
+    "css-what": "^8.1.0",
+    "domutils": "^4.1.0"
   }
 }
