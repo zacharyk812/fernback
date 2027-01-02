@@ -9,11 +9,25 @@ using Fernback.Core.Demo;
 using Fernback.Testing;
 
 // Usage: Fernback.App.Smoke <Fernback.exe> <picture folder> [quick | web]
+//    or: Fernback.App.Smoke <setup.exe> <picture folder> installer
 var (exe, folder, isQuick) = (Path.GetFullPath(args[0]), Path.GetFullPath(args[1]), args is [.., "quick"]);
 Directory.CreateDirectory(folder);
 var problems = new List<string>();
 Desktop.UseRealPixels();
 Desktop.AnnounceTheme();
+if (args is [.., "installer"])
+{
+    try
+    {
+        await new InstallerTest(exe, folder).RunAsync();
+    }
+    catch (Exception error) when (error is TimeoutException or InvalidOperationException or IOException or Win32Exception or AgentException)
+    {
+        problems.Add($"installer: {error.Message}");
+        Desktop.TakePicture(Path.Combine(folder, "failed.png"));
+    }
+    return Finish();
+}
 if (args is [.., "web"])
 {
     TakeWebPictures();

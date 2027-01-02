@@ -17,11 +17,16 @@ internal sealed partial class AppWindow : IDisposable
     private readonly AutomationElement _window;
     private readonly nint _handle;
 
-    public AppWindow(string exe, string arguments, string folder, bool asStandardUser)
+    public AppWindow(string exe, string arguments, string folder, bool asStandardUser = false)
+        : this(asStandardUser ? StandardUser.Start(exe, arguments) : Process.Start(new ProcessStartInfo(exe, arguments) { RedirectStandardError = true })!, folder, readsErrors: !asStandardUser)
     {
-        _folder = folder;
-        _process = asStandardUser ? StandardUser.Start(exe, arguments) : Process.Start(new ProcessStartInfo(exe, arguments) { RedirectStandardError = true })!;
-        if (!asStandardUser)
+    }
+
+    /// <summary>Uses an app that's already running.</summary>
+    public AppWindow(Process process, string folder, bool readsErrors = false)
+    {
+        (_process, _folder) = (process, folder);
+        if (readsErrors)
         {
             _process.ErrorDataReceived += (_, args) => { if (args.Data is { } line) Console.WriteLine($"  {line}"); };
             _process.BeginErrorReadLine();
