@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="src/Fernback.App/Fernback.App.csproj" />
+  <Project Path="src/Fernback.Core/Fernback.Core.csproj" />
+  <Project Path="tests/Fernback.App.Smoke/Fernback.App.Smoke.csproj" />
+  <Project Path="tests/Fernback.Core.Tests/Fernback.Core.Tests.csproj" />
+</Solution>
