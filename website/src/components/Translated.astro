@@ -1,0 +1,10 @@
+---
+// Says when a page is an unchecked translation, or isn't translated yet.
+import { use, type Locale } from '../i18n'
+import { repo } from '../lib/site'
+interface Props { locale: Locale; language: Locale }
+const { locale, language } = Astro.props
+const { t } = use(locale)
+---
+{language !== locale ? <p class="notice">{t.translation.missing}</p>
+  : t.translation.unchecked && <p class="note" data-pagefind-ignore>{t.translation.unchecked} <a href={`${repo}/issues`}>{t.translation.report}</a></p>}

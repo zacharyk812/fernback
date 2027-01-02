@@ -1,0 +1,63 @@
+---
+import SystemSwitch from '../../../components/SystemSwitch.astro'
+import Translated from '../../../components/Translated.astro'
+import Base from '../../../layouts/Base.astro'
+import { codes, localize, translated, use } from '../../../i18n'
+import { docPath, groups, order } from '../../../lib/docs'
+import { repo } from '../../../lib/site'
+
+export async function getStaticPaths() {
+  const pages = await Promise.all(codes.map(async locale => {
+    const all = await translated('docs', locale)
+    const lost = all.filter(d => !order.includes(d.name))
+    if (lost.length) throw new Error(`not listed in src/lib/docs.ts: ${lost.map(d => d.name)}`)
+    return order.map(name => ({
+      params: { locale: locale === 'en' ? undefined : locale, name: name === 'index' ? undefined : name },
+      props: { locale, name, all },
+    }))
+  }))
+  return pages.flat()
+}
+const { locale, name, all } = Astro.props
+const { t, to } = use(locale)
+const get = (n: string) => all.find(d => d.name === n)!
+const { entry, language } = get(name)
+const i = order.indexOf(name)
+const steps = [[order[i - 1], t.docs.previous], [order[i + 1], t.docs.next]] as const
+const heads = (entry.rendered!.metadata!.headings as { depth: number; slug: string; text: string }[]).filter(h => h.depth === 2)
+---
+<Base {locale} {language} path={docPath(name)} title={`${entry.data.title} · ${t.docs.suffix}`} description={entry.data.description}>
+  <div class="wrap docs">
+    <details class="side" open>
+      <summary>{t.docs.pages}</summary>
+      <nav aria-label={t.docs.label}>
+        <SystemSwitch label={t.nav.system} />
+        {groups.map(([group, names]) => <><h2>{t.docs.groups[group]}</h2><ul>{names.map(n => <li><a href={to(docPath(n))} aria-current={n === name ? 'page' : undefined}>{get(n).entry.data.title}</a></li>)}</ul></>)}
+      </nav>
+    </details>
+    <script is:inline>if (matchMedia('(max-width: 900px)').matches) document.querySelector('.side').open = false</script>
+    <article data-pagefind-body>
+      <div class="prose" lang={language === locale ? undefined : language}>
+        <h1>{entry.data.title}</h1>
+        <Fragment set:html={localize(entry.rendered!.html, locale)} />
+      </div>
+      <div data-pagefind-ignore>
+        <Translated {locale} {language} />
+        <p class="note"><a href={`${repo}/edit/main/website/src/content/docs/${language}/${name}.md`}>{t.docs.edit}</a></p>
+        <div class="steps">{steps.map(([n, word]) => n ? <a href={to(docPath(n))}><small>{word}</small>{get(n).entry.data.title}</a> : <span />)}</div>
+      </div>
+    </article>
+    {heads.length > 1 && <nav class="toc" aria-label={t.docs.toc}><h2>{t.docs.toc}</h2><ul>{heads.map(h => <li><a href={`#${h.slug}`}>{h.text}</a></li>)}</ul></nav>}
+  </div>
+</Base>
+<script>
+  // Marks the section being read.
+  const links = new Map([...document.querySelectorAll<HTMLAnchorElement>('.toc a')].map(a => [decodeURIComponent(a.hash.slice(1)), a]))
+  const heads = [...document.querySelectorAll('.prose h2')]
+  const mark = () => {
+    const end = innerHeight + scrollY >= document.documentElement.scrollHeight - 4
+    const now = end ? heads.at(-1) : heads.findLast(h => h.getBoundingClientRect().top < 140)
+    links.forEach((a, id) => a.toggleAttribute('data-now', id === now?.id))
+  }
+  if (links.size) { addEventListener('scroll', mark, { passive: true }); mark() }
+</script>

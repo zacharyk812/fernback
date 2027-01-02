@@ -1,0 +1,68 @@
+---
+import Icon from './Icon.astro'
+import { file, use, type Locale } from '../i18n'
+interface Props { locale: Locale }
+const { t } = use(Astro.props.locale)
+---
+<dialog class="search" aria-label={t.nav.search} data-index={file('/pagefind/pagefind.js')} data-none={t.search.none} data-failed={t.search.failed}>
+  <form method="dialog">
+    <Icon name="search" />
+    <input type="search" placeholder={t.search.placeholder} aria-label={t.search.placeholder} autocomplete="off" spellcheck="false" />
+    <button class="tool" aria-label={t.search.close}><Icon name="close" /></button>
+  </form>
+  <div aria-live="polite"><p hidden></p><ul></ul></div>
+</dialog>
+<script>
+  const dialog = document.querySelector<HTMLDialogElement>('dialog.search')!
+  const input = dialog.querySelector('input')!, list = dialog.querySelector('ul')!, message = dialog.querySelector('p')!
+  let index: Promise<any> | undefined
+  const say = (text: string) => { message.hidden = !text; message.textContent = text }
+  const open = () => {
+    if (dialog.open) return
+    dialog.showModal()
+    input.select()
+    index ??= import(/* @vite-ignore */ dialog.dataset.index!)
+    index.catch(() => { index = undefined; say(dialog.dataset.failed!) })
+  }
+  const search = async () => {
+    const query = input.value.trim()
+    if (!query) { list.replaceChildren(); return say('') }
+    try {
+      const engine = await index
+      const found = await engine.debouncedSearch(query, {}, 120)
+      if (!found) return
+      const results = await Promise.all(found.results.slice(0, 8).map((r: any) => r.data()))
+      if (query !== input.value.trim()) return
+      list.replaceChildren(...results.map((r: any) => {
+        const item = document.createElement('li'), link = document.createElement('a'), text = document.createElement('span')
+        link.href = r.url
+        link.textContent = r.meta.title
+        // Pagefind escapes the text and only adds <mark>.
+        text.innerHTML = r.excerpt
+        link.append(text)
+        item.append(link)
+        return item
+      }))
+      say(results.length ? '' : dialog.dataset.none!.replace('{query}', query))
+    } catch { say(dialog.dataset.failed!) }
+  }
+  document.querySelectorAll('[data-search]').forEach(b => b.addEventListener('click', open))
+  input.addEventListener('input', search)
+  dialog.querySelector('form')!.addEventListener('submit', event => {
+    // Enter opens the first result.
+    if (event.submitter?.classList.contains('tool') && document.activeElement !== input) return
+    event.preventDefault()
+    list.querySelector('a')?.click()
+  })
+  dialog.addEventListener('click', event => { if (event.target === dialog) dialog.close() })
+  dialog.addEventListener('keydown', event => {
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+    const stops = [input, ...list.querySelectorAll('a')], now = stops.indexOf(document.activeElement as any)
+    stops[(now + (event.key === 'ArrowDown' ? 1 : -1) + stops.length) % stops.length].focus()
+    event.preventDefault()
+  })
+  addEventListener('keydown', event => {
+    const typing = (event.target as Element).closest?.('input, textarea, select')
+    if ((event.key === 'k' && (event.metaKey || event.ctrlKey)) || (event.key === '/' && !typing)) { event.preventDefault(); open() }
+  })
+</script>

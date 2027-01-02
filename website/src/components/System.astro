@@ -1,0 +1,7 @@
+---
+// Shows each visitor the part for their own system. Without scripts, that's the Mac.
+import { systems, type System } from '../lib/site'
+interface Props { text: Record<System, string> }
+const { text } = Astro.props
+---
+{(Object.keys(systems) as System[]).map(os => <span class={`only-${os}`}>{text[os]}</span>)}

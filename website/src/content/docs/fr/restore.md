@@ -1,0 +1,22 @@
+---
+title: Restaurer un fichier
+description: Retrouver une ancienne version d’un fichier ou d’un dossier et en récupérer une copie.
+---
+
+Une restauration crée une copie. Elle n’écrase et ne modifie jamais ce qui est déjà là. Si le nom est pris, Fernback ajoute « (restored) » à celui de la copie.
+
+## Retrouver le fichier
+
+- **Parcourez** vos dossiers tels qu’ils étaient à un moment passé
+- **Recherchez** par nom. Les fichiers supprimés apparaissent aussi
+- **Consultez l’historique d’un fichier** pour voir chaque version dont Fernback dispose
+
+## Le récupérer
+
+Choisissez la version, puis un dossier où la placer. Cela fonctionne de la même façon pour des dossiers entiers.
+
+Vous pouvez parcourir et restaurer pendant qu’une sauvegarde est en cours.
+
+## Ce qui est restauré
+
+Le contenu des fichiers, les dates et les autorisations ordinaires. <span class="only-mac">Sur Mac, quelques éléments supplémentaires ne sont pas encore restaurés : les listes de contrôle d’accès, les marqueurs « masqué » et les dates de création.</span>

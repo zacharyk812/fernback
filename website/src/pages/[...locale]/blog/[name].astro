@@ -1,0 +1,26 @@
+---
+import Translated from '../../../components/Translated.astro'
+import Base from '../../../layouts/Base.astro'
+import { codes, localize, translated, use } from '../../../i18n'
+export async function getStaticPaths() {
+  const pages = await Promise.all(codes.map(async locale => (await translated('blog', locale)).map(post => ({
+    params: { locale: locale === 'en' ? undefined : locale, name: post.name }, props: { locale, ...post },
+  }))))
+  return pages.flat()
+}
+const { locale, name, entry, language } = Astro.props
+const { t, to } = use(locale)
+const { title, description, date } = entry.data
+const other = language === locale ? undefined : language
+---
+<Base {locale} {language} path={`/blog/${name}/`} title={`${title} · Fernback`} description={description} article>
+  <article class="wrap post" data-pagefind-body>
+    <header lang={other}>
+      <time datetime={date.toISOString().slice(0, 10)} lang={locale} data-pagefind-ignore>{new Intl.DateTimeFormat(locale, { dateStyle: 'long', timeZone: 'UTC' }).format(date)}</time>
+      <h1>{title}</h1>
+      <p class="lead">{description}</p>
+    </header>
+    <div class="prose" lang={other} set:html={localize(entry.rendered!.html, locale)} />
+    <div data-pagefind-ignore><Translated {locale} {language} /><p class="note"><a href={to('/blog/')}>{t.blog.all}</a></p></div>
+  </article>
+</Base>
