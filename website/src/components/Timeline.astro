@@ -1,0 +1,60 @@
+---
+import Icon from './Icon.astro'
+import { use, type Locale } from '../i18n'
+import { at, formats, moments, parts, samples, start } from '../lib/timeline'
+interface Props { locale: Locale }
+const { locale } = Astro.props
+const { t } = use(locale)
+const text = t.home.back
+const { ago, size } = formats(locale)
+const rows = samples.map((sample, i) => ({ sample, name: text.files[i] + sample.type, ...at(sample, moments[start]) }))
+---
+<div class="timeline" data-timeline data-deleted={text.deleted} data-future={text.future}>
+  <table>
+    <caption class="hidden">{text.hint}</caption>
+    <thead><tr><th scope="col">{text.name}</th><th scope="col">{text.changed}</th><th scope="col">{text.size}</th></tr></thead>
+    <tbody>
+      {rows.map(r => (
+        <tr data-state={r.state}>
+          <td><div><Icon name={r.sample.type ? 'file' : 'folder'} /><span>{r.name}</span></div></td>
+          <td>{r.state === 'here' ? ago(r.changed!) : r.state === 'deleted' ? text.deleted.replace('{when}', ago(r.sample.deleted!)) : text.future}</td>
+          <td>{r.state === 'here' && size(r.size!)}</td>
+        </tr>
+      ))}
+    </tbody>
+  </table>
+  <div class="scrub">
+    <output for="moment">{ago(moments[start])}</output>
+    <div>
+      <div class="ticks">
+        {moments.map((_, i) => <i class:list={{ now: i === start }} />)}
+        <input id="moment" type="range" min="0" max={moments.length - 1} value={start} aria-label={text.slider} aria-valuetext={ago(moments[start])} autocomplete="off" />
+      </div>
+      <ul class="kept" style={`grid-template-columns: ${parts.map(p => `${p.length}fr`).join(' ')}`}>{text.keep.map(([often, long]) => <li><b>{often}</b> {long}</li>)}</ul>
+    </div>
+  </div>
+</div>
+<p class="note">{text.hint}</p>
+<script>
+  import { at, formats, moments, samples } from '../lib/timeline'
+  for (const root of document.querySelectorAll<HTMLElement>('[data-timeline]')) {
+    const { ago, size } = formats(document.documentElement.lang)
+    const input = root.querySelector('input')!, output = root.querySelector('output')!
+    const rows = root.querySelectorAll('tbody tr'), ticks = root.querySelectorAll('.ticks i')
+    const show = () => {
+      const index = Number(input.value), moment = moments[index]
+      output.value = ago(moment)
+      input.setAttribute('aria-valuetext', ago(moment))
+      ticks.forEach((tick, i) => tick.classList.toggle('now', i === index))
+      samples.forEach((sample, i) => {
+        const { state, changed, size: kilobytes } = at(sample, moment)
+        const row = rows[i] as HTMLTableRowElement
+        row.dataset.state = state
+        row.cells[1].textContent = state === 'here' ? ago(changed!) : state === 'deleted' ? root.dataset.deleted!.replace('{when}', ago(sample.deleted!)) : root.dataset.future!
+        row.cells[2].textContent = state === 'here' ? size(kilobytes!) : ''
+      })
+    }
+    input.addEventListener('input', show)
+    show()
+  }
+</script>

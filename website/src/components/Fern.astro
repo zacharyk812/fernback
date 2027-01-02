@@ -1,0 +1,27 @@
+---
+import { frond } from '../lib/frond.js'
+import { plant, leaf } from '../lib/plant.js'
+const { class: name } = Astro.props
+---
+<svg class:list={['fern', name]} viewBox="0 0 520 640" aria-hidden="true" set:html={plant.map(p => frond({ ...p, ...leaf })).join('')} />
+<script>
+  // The fern unrolls once, the way real ones do.
+  import { frond } from '../lib/frond.js'
+  import { plant, leaf } from '../lib/plant.js'
+  const svg = document.querySelector<SVGElement>('.fern')
+  if (svg && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    const start = performance.now(), length = 1500
+    const draw = (now: number) => {
+      let done = true
+      svg.innerHTML = plant.map((p, i) => {
+        const t = Math.min(1, Math.max(0, (now - start - i * 160) / length))
+        if (t < 1) done = false
+        const left = Math.pow(1 - t, 3)
+        return frond({ ...p, ...leaf, len: p.len * (1 - left * 0.45), curl: left })
+      }).join('')
+      svg.classList.add('ready')
+      if (!done) requestAnimationFrame(draw)
+    }
+    requestAnimationFrame(draw)
+  }
+</script>

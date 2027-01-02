@@ -1,0 +1,77 @@
+---
+import '@fontsource-variable/schibsted-grotesk/wght.css'
+import '../style.css'
+import icon from '../../../brand/icon.svg?url&no-inline'
+import mark from '../../../brand/mark.svg?raw'
+import system from '../lib/system.js?raw'
+import Icon from '../components/Icon.astro'
+import Search from '../components/Search.astro'
+import { codes, file, locales, url, use, type Locale } from '../i18n'
+import { repo } from '../lib/site'
+
+interface Props { locale: Locale; path: string; title: string; description: string; language?: Locale; article?: boolean }
+// `language` is the one the text is really in, when a translation is missing.
+const { locale, path, title, description, language = locale, article } = Astro.props
+const { t, to } = use(locale)
+const logo = mark.trim().replace(/#[0-9a-f]{6}/, 'currentColor').replace('<svg', '<svg aria-hidden="true"')
+const full = (l: Locale) => new URL(url(l, path), Astro.site).href
+const nav = [['/docs/', t.nav.docs], ['/blog/', t.nav.blog], ['/download/', t.nav.download]]
+const found = path !== '/404/'
+---
+<!doctype html>
+<html lang={locale} data-os="mac">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    {found && <link rel="canonical" href={full(language)} />}
+    {found && codes.map(l => <link rel="alternate" hreflang={l} href={full(l)} />)}
+    {found && <link rel="alternate" hreflang="x-default" href={full('en')} />}
+    <link rel="alternate" type="application/rss+xml" title={`Fernback: ${t.nav.blog}`} href={to('/blog/rss.xml')} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:type" content={article ? 'article' : 'website'} />
+    <meta property="og:locale" content={locale} />
+    <meta property="og:image" content={new URL(file('/social.png'), Astro.site).href} />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#101a14" media="(prefers-color-scheme: dark)" />
+    <link rel="icon" href={icon} type="image/svg+xml" />
+    <script is:inline set:html={`{${system}}`} />
+  </head>
+  <body>
+    <a class="skip" href="#main">{t.skip}</a>
+    <header class="top wrap">
+      <a class="brand" href={to('/')}><Fragment set:html={logo} />Fernback</a>
+      <nav aria-label={t.nav.main}>
+        {nav.map(([href, text]) => <a class="wide-only" href={to(href)} aria-current={path.startsWith(href) ? 'page' : undefined}>{text}</a>)}
+        <a class="wide-only" href={repo}>GitHub</a>
+        <button type="button" class="tool" data-search aria-label={t.nav.search}><Icon name="search" /></button>
+        <button type="button" class="tool" popovertarget="languages" aria-label={`${t.nav.language}: ${locales[locale]}`}><Icon name="globe" /></button>
+        <button type="button" class="tool narrow-only" popovertarget="menu" aria-label={t.nav.menu}><Icon name="menu" /></button>
+      </nav>
+      <div class="popover" id="languages" popover>
+        {codes.map(l => <a href={url(l, found ? path : '/')} lang={l} hreflang={l} aria-current={l === locale ? 'true' : undefined}>{locales[l]}{l === locale && <Icon name="check" />}</a>)}
+      </div>
+      <div class="popover" id="menu" popover>
+        {nav.map(([href, text]) => <a href={to(href)} aria-current={path.startsWith(href) ? 'page' : undefined}>{text}</a>)}
+        <a href={repo}>GitHub</a>
+      </div>
+    </header>
+    <main id="main"><slot /></main>
+    <footer>
+      <div class="wrap">
+        <span>{t.footer.license}</span>
+        <nav aria-label={t.footer.label}>
+          <a href={repo}>{t.footer.source}</a>
+          <a href={to('/docs/privacy/')}>{t.footer.privacy}</a>
+          <a href={`${repo}/security/policy`}>{t.footer.security}</a>
+          <a href={to('/blog/rss.xml')}>{t.footer.feed}</a>
+        </nav>
+      </div>
+    </footer>
+    <Search locale={locale} />
+  </body>
+</html>

@@ -1,0 +1,79 @@
+---
+import '@fontsource/gochi-hand/400.css'
+import Actions from '../../components/Actions.astro'
+import Fern from '../../components/Fern.astro'
+import PostList from '../../components/PostList.astro'
+import Shot from '../../components/Shot.astro'
+import System from '../../components/System.astro'
+import SystemSwitch from '../../components/SystemSwitch.astro'
+import Timeline from '../../components/Timeline.astro'
+import Base from '../../layouts/Base.astro'
+import { eachLocale, use } from '../../i18n'
+import { systems, type System as Os } from '../../lib/site'
+
+export const getStaticPaths = eachLocale
+const { locale } = Astro.props
+const { t, to } = use(locale)
+const home = t.home
+// Written in by hand above the first line, with an arrow to where it belongs.
+const arrow = '<svg viewBox="0 0 40 60" aria-hidden="true"><path d="M5 5c20-3 32 8 29 24-2 11-11 18-24 21M20 40 9 50l14 6"/></svg>'
+const terminal = {
+  overview: `$ fernback backup
+Backed up all 1284 files, 48213 new bytes. Snapshot d26370c8
+
+$ fernback prove
+50 restored and identical, 0 restored but changed on disk since
+
+$ fernback search garden
+d26370c8          5120 B  modified 2026-12-30 13:09:12  /home/ana/Documents/Garden plan.txt
+91be04fa         48733 B  modified 2026-11-06 12:33:40  /home/ana/Pictures/Garden.jpg  (deleted)`,
+  browse: `$ fernback history "Garden plan.txt"
+d26370c8  5120 B  modified 2026-12-30 13:09  current
+db366bbb  4096 B  modified 2026-12-28 15:33  older
+5fd61c02  2048 B  modified 2026-09-21 17:33  older
+
+$ fernback restore "Garden plan.txt" \\
+    --snapshot db366bbb --to ~/Restored
+Restored to /home/ana/Restored/Garden plan.txt`,
+}
+---
+<Base {locale} path="/" title={home.title} description={home.description}>
+  <div class="home">
+    <section class="hero wrap">
+      <h1 set:html={home.heading.replace('</small>', `${arrow}</small>`)} />
+      <p class="lead">{home.lead} <System text={home.leadFor} /></p>
+      <Actions {locale} />
+      <SystemSwitch label={t.nav.system} />
+      <div class="stage"><Fern /><Shot {locale} name="overview" alt={home.overviewAlt} terminal={terminal.overview} /></div>
+    </section>
+
+    <section class="wrap">
+      <div class="intro">
+        <h2>{home.back.heading}</h2>
+        <div><p>{home.back.text}</p><p><a href={to('/docs/restore/')}>{home.back.link}</a></p></div>
+      </div>
+      <Timeline {locale} />
+    </section>
+
+    <section class="band">
+      <div class="wrap">
+        <div><h2>{home.proof.heading}</h2><p>{home.proof.text}</p><p><a href={to('/docs/how-it-works/')}>{home.proof.link}</a></p></div>
+        <div><h3>{home.proof.tells}</h3><ul>{home.proof.reasons.map(r => <li>{r}</li>)}</ul></div>
+      </div>
+    </section>
+
+    <section class="wrap native">
+      {(Object.keys(systems) as Os[]).map(os => <div class={`intro only-${os}`}><h2>{home.native[os].heading}</h2><p>{home.native[os].text}</p></div>)}
+      <Shot {locale} name="browse" own alt={home.native.alt} terminal={terminal.browse} />
+    </section>
+
+    <section class="wrap facts">{home.facts.map(([title, text]) => <div><h3>{title}</h3><p>{text}</p></div>)}</section>
+
+    <section class="wrap news">
+      <h2>{home.news}</h2>
+      <PostList {locale} limit={3} heading="h3" />
+    </section>
+
+    <section class="wrap end"><h2>{home.end}</h2><Actions {locale} /></section>
+  </div>
+</Base>

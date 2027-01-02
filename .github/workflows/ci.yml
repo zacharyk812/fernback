@@ -69,3 +69,22 @@ jobs:
           name: windows-app-pictures
           path: apps/windows/pictures
           retention-days: 3
+  mac-app:
+    # Only this image has Xcode 27.
+    runs-on: xcode-27
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: apps/mac
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup update stable && rustup default stable
+      - run: cargo build --locked --release
+        working-directory: agent
+      - run: |
+          echo "FERNBACK_RESTIC=$(../../scripts/fetch-restic.sh)" >> "$GITHUB_ENV"
+          echo "FERNBACK_AGENT=$GITHUB_WORKSPACE/agent/target/release/fernback" >> "$GITHUB_ENV"
+      - run: swift test
+      - run: scripts/build-app.sh
