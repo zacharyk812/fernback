@@ -27,9 +27,6 @@ public sealed class Preferences
 
     public AppTheme Theme { get => _data.Theme; set => Save(_data with { Theme = value }); }
 
-    /// <summary>Closing the window leaves the icon, so problems can still be reported.</summary>
-    public bool KeepInNotificationArea { get => _data.KeepInNotificationArea; set => Save(_data with { KeepInNotificationArea = value }); }
-
     public IReadOnlyList<string> SeenProblems { get => _data.SeenProblems ?? []; set => Save(_data with { SeenProblems = value }); }
 
     private void Save(Data data)
@@ -50,7 +47,6 @@ public sealed class Preferences
     private sealed record Data
     {
         public AppTheme Theme { get; init; }
-        public bool KeepInNotificationArea { get; init; } = true;
         public IReadOnlyList<string>? SeenProblems { get; init; }
     }
 }

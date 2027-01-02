@@ -345,7 +345,7 @@ public class ModelTests
         }
         Assert.AreEqual(2, reported);
         await File.WriteAllTextAsync(file, "damaged", TestContext.CancellationToken);
-        Assert.IsTrue(new Preferences(file).KeepInNotificationArea);
+        Assert.IsEmpty(new Preferences(file).SeenProblems);
         Directory.Delete(Path.GetDirectoryName(file)!, recursive: true);
     }
 

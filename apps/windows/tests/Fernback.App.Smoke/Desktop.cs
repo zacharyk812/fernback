@@ -29,9 +29,11 @@ internal static partial class Desktop
         Thread.Sleep(2000);
     }
 
-    public static void PressEscape()
+    public static void PressEscape() => PressKeys("{ESC}");
+
+    public static void PressKeys(string keys)
     {
-        System.Windows.Forms.SendKeys.SendWait("{ESC}");
+        System.Windows.Forms.SendKeys.SendWait(keys);
         Thread.Sleep(500);
     }
 

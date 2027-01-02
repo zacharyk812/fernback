@@ -106,6 +106,11 @@ if (!isQuick)
         if (app.IsVisible) throw new InvalidOperationException("Closing the window didn't hide it.");
         Desktop.ClickTray("Fernback demo");
         if (!app.IsVisible) throw new InvalidOperationException("The notification area icon didn't bring the window back.");
+        Desktop.OpenTrayMenu("Fernback demo");
+        Desktop.PressKeys("q");
+        app.Find("Quit Fernback?");
+        app.Capture("quit");
+        app.Click("Keep backing up");
     });
     // Windows doesn't show notifications from apps that run as administrator, as CI does.
     Run("notification", "--demo=problem", app =>
