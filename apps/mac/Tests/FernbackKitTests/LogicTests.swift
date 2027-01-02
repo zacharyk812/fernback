@@ -160,8 +160,14 @@ struct DemoClientTests {
         var updates = client.statusUpdates().makeAsyncIterator()
         _ = try await updates.next()
         try await client.backUpNow()
-        #expect(try await updates.next()?.phase == .backingUp)
-        #expect(try await updates.next()?.phase == .proving)
+        var amounts: [Int64] = []
+        var status = try #require(try await updates.next())
+        while status.phase == .backingUp {
+            amounts.append(try #require(status.progress).bytes)
+            status = try #require(try await updates.next())
+        }
+        #expect(amounts.count > 1 && amounts == amounts.sorted())
+        #expect(status.phase == .proving && status.progress == nil)
         #expect(try await updates.next()?.phase == .idle)
         #expect(try await client.snapshots().count == before + 1)
     }

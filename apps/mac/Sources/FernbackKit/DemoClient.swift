@@ -138,8 +138,12 @@ public actor DemoClient: AgentClient {
     private func work() async {
         status.phase = .backingUp
         status.nextBackup = nil
-        publish()
-        try? await Task.sleep(for: pace)
+        for step in 0..<20 {
+            status.progress = Self.progress(Double(step) / 20)
+            publish()
+            try? await Task.sleep(for: pace / 20)
+        }
+        status.progress = nil
         let now = Date.now
         history.addSnapshot(at: now)
         status.lastBackup = now
@@ -161,6 +165,13 @@ public actor DemoClient: AgentClient {
         status.proofFailures = []
         status.problems.removeAll { $0.code == "restore_test_failed" }
         publish()
+    }
+
+    private static func progress(_ fraction: Double) -> AgentStatus.Progress {
+        .init(
+            files: Int(90_000 * fraction), bytes: Int64(61e9 * fraction), totalBytes: 61_000_000_000,
+            secondsLeft: Int(2300 * (1 - fraction))
+        )
     }
 
     private static let busy = AgentError.refused(code: -32001, message: "Fernback is busy. Try again soon.")
@@ -186,6 +197,7 @@ public actor DemoClient: AgentClient {
         case .working, .preparing:
             status.phase = .backingUp
             status.nextBackup = nil
+            status.progress = progress(0.2)
         case .problems:
             status.proofFailures = [
                 .init(path: "/Users/ana/Pictures/Iceland/Waterfall.png", error: "was not restored"),

@@ -15,6 +15,27 @@ public struct AgentStatus: Decodable, Sendable, Equatable {
         public var isWorking: Bool { [.backingUp, .proving, .cleaningUp].contains(self) }
     }
 
+    /// How far a full backup is.
+    public struct Progress: Decodable, Sendable, Equatable {
+        public var files: Int
+        public var bytes: Int64
+        /// Nil while the agent is still counting.
+        public var totalBytes: Int64?
+        public var secondsLeft: Int?
+
+        public init(files: Int, bytes: Int64, totalBytes: Int64? = nil, secondsLeft: Int? = nil) {
+            self.files = files
+            self.bytes = bytes
+            self.totalBytes = totalBytes
+            self.secondsLeft = secondsLeft
+        }
+
+        public var fraction: Double? {
+            guard let totalBytes, totalBytes > 0 else { return nil }
+            return min(Double(bytes) / Double(totalBytes), 1)
+        }
+    }
+
     public struct ProofFailure: Decodable, Sendable, Equatable {
         public var path: String
         public var error: String
@@ -40,6 +61,8 @@ public struct AgentStatus: Decodable, Sendable, Equatable {
     public var apiVersion = 1
     public var isSetUp = false
     public var phase = Phase.idle
+    /// Nil except during a full backup.
+    public var progress: Progress?
     public var repo: String?
     public var isConnected = false
     public var driveFree: Int64?
@@ -62,7 +85,7 @@ public struct AgentStatus: Decodable, Sendable, Equatable {
     public init() {}
 
     private enum CodingKeys: String, CodingKey {
-        case apiVersion, isSetUp, phase, repo, isConnected, driveFree, driveTotal, sources, excludes
+        case apiVersion, isSetUp, phase, progress, repo, isConnected, driveFree, driveTotal, sources, excludes
         case lastBackup, nextBackup, lastAttempt, failures, error, lastProof, provenFiles
         case proofFailures, unreadable, warnings, lastCleanup, problems
     }
@@ -74,6 +97,7 @@ public struct AgentStatus: Decodable, Sendable, Equatable {
         phase = Phase(rawValue: try values.decode(String.self, forKey: .phase)) ?? .unknown
         // Before setup, the other fields mean nothing and may be missing.
         guard isSetUp else { return }
+        progress = try values.decodeIfPresent(Progress.self, forKey: .progress)
         repo = try values.decodeIfPresent(String.self, forKey: .repo)
         isConnected = try values.decode(Bool.self, forKey: .isConnected)
         driveFree = try values.decodeIfPresent(Int64.self, forKey: .driveFree)

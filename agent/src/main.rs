@@ -4,11 +4,12 @@ use clap::{Parser, Subcommand};
 use fernback_agent::api::{self, Hub};
 use fernback_agent::app::{self, App, BackupKind, DEFAULT_EXCLUDES, Profile, View, snapshot_path};
 use fernback_agent::catalog::Entry;
-use fernback_agent::engine::{Kind, Restic};
+use fernback_agent::engine::{Kind, OnProgress, Restic};
 use fernback_agent::service::{self, Conditions, Phase, Service, Status};
 use fernback_agent::setup;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Prototype command line for Fernback. Don't use it as your only backup.
@@ -150,13 +151,16 @@ fn now() -> Result<u64> {
 }
 
 fn run_agent(home: &Path, restic: &Path) -> Result<ExitCode> {
+    let hub = Hub::new(home, restic);
+    let watcher = hub.clone();
+    let on_progress: OnProgress = Arc::new(move |progress| watcher.show_progress(progress));
     // Settings are read again for each job, so changes need no restart.
     let open = || {
         let profile = app::load_profile(home)?;
-        App::open(setup::engine(restic, home, &profile)?, profile, home)
+        let engine = Restic { on_progress: Some(on_progress.clone()), ..setup::engine(restic, home, &profile)? };
+        App::open(engine, profile, home)
     };
     let mut agent = Service::new(home, open)?;
-    let hub = Hub::new(home, restic);
     let changed = hub.clone();
     agent.on_change(move || changed.status.send());
     if let Err(error) = api::serve(hub.clone()) {

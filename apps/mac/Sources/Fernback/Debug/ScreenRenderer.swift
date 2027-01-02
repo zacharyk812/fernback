@@ -107,6 +107,7 @@ private struct Screen {
         Screen(name: "overview"),
         Screen(name: "overview-small", size: CGSize(width: 760, height: 1300)),
         Screen(name: "overview-backing-up", scenario: .working),
+        Screen(name: "overview-first-backup", scenario: .preparing, size: CGSize(width: 760, height: 620), prepare: { firstBackup($0) }),
         Screen(name: "overview-problems", scenario: .problems),
         Screen(name: "overview-unplugged", scenario: .unplugged),
         Screen(name: "browse", prepare: { browse($0) }),
@@ -119,6 +120,14 @@ private struct Screen {
         settings("folders") { FolderSettings() },
         settings("skipped") { SkippedSettings() },
     ]
+
+    private static func firstBackup(_ model: AppModel) {
+        guard var status = model.status else { return }
+        status.lastBackup = nil
+        status.lastProof = nil
+        status.progress = .init(files: 41_200, bytes: 9_800_000_000)
+        model.receive(status)
+    }
 
     /// An older backup, with a file that has several versions.
     private static func browse(_ model: AppModel) {

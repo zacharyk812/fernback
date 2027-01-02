@@ -1,10 +1,11 @@
 //! The backup engine. Everything that touches backup storage goes through [`Engine`].
 
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 
 /// Marks the snapshots Fernback made, so other restic snapshots in the repo are left alone.
 const TAG: &str = "fernback";
@@ -132,6 +133,22 @@ pub struct BackupOutcome {
     pub errors: Vec<ReadError>,
 }
 
+/// How far a full backup has come.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Progress {
+    /// Looked at so far, whether or not they had changed.
+    pub files: u64,
+    pub bytes: u64,
+    /// `None` while still counting, since a half-counted total would make it look nearly done.
+    pub total_files: Option<u64>,
+    pub total_bytes: Option<u64>,
+    pub seconds_left: Option<u64>,
+}
+
+/// Told about once a second during a full backup, and with `None` when it ends.
+pub type OnProgress = Arc<dyn Fn(Option<Progress>) + Send + Sync>;
+
 #[derive(Debug, Clone)]
 pub struct ReadError {
     pub path: Option<PathBuf>,
@@ -174,6 +191,17 @@ pub struct Restic {
     pub password: Password,
     /// Tells this computer's snapshots from those of others in the same backup.
     pub computer: String,
+    pub on_progress: Option<OnProgress>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawStatus {
+    total_files: u64,
+    files_done: u64,
+    total_bytes: u64,
+    bytes_done: u64,
+    seconds_remaining: u64,
 }
 
 #[derive(Deserialize)]
@@ -209,6 +237,21 @@ struct RawSummary {
     snapshot_id: String,
     total_files_processed: u64,
     data_added: u64,
+}
+
+/// Reads restic's progress. `is_counted` stays true once restic knows the totals.
+fn progress(line: &str, is_counted: &mut bool) -> Option<Progress> {
+    let raw: RawStatus = serde_json::from_str(line).ok()?;
+    // Restic doesn't say when it's done counting, but only then does it guess the time left.
+    *is_counted |= raw.seconds_remaining > 0;
+    let total = |total: u64, done: u64| is_counted.then_some(total.max(done));
+    Some(Progress {
+        files: raw.files_done,
+        bytes: raw.bytes_done,
+        total_files: total(raw.total_files, raw.files_done),
+        total_bytes: total(raw.total_bytes, raw.bytes_done),
+        seconds_left: Some(raw.seconds_remaining).filter(|s| *s > 0),
+    })
 }
 
 /// Restic reports most problems as JSON, but some as plain text.
@@ -366,7 +409,7 @@ impl Engine for Restic {
 
     fn backup(&self, targets: &[PathBuf], excludes: &[String], label: &Label) -> Result<BackupOutcome> {
         let mut cmd = self.command();
-        cmd.args(["backup", "--quiet", "--tag", TAG, "--host", &self.computer]);
+        cmd.args(["backup", "--tag", TAG, "--host", &self.computer]);
         cmd.arg("--tag").arg(format!("{NUMBER_TAG}{}", label.number));
         match &label.parent {
             Some(parent) => cmd.arg("--parent").arg(parent),
@@ -385,14 +428,32 @@ impl Engine for Restic {
             list.write_all(&[0])?;
         }
         list.flush()?;
+        // Counting everything first takes a while, and a backup of only changes is soon done.
+        let on_progress = self.on_progress.as_ref().filter(|_| label.partial.is_none());
+        if on_progress.is_some() {
+            cmd.env("RESTIC_PROGRESS_FPS", "1");
+        } else {
+            cmd.args(["--quiet", "--no-scan"]);
+        }
         cmd.arg("--files-from-raw").arg(list.path());
         let mut summary = None;
-        let (code, errors) = self.run(cmd, &mut |line| {
-            if message_type(line).as_deref() == Some("summary") {
-                summary = Some(serde_json::from_str::<RawSummary>(line)?);
+        let mut is_counted = false;
+        let result = self.run(cmd, &mut |line| {
+            match (message_type(line).as_deref(), on_progress) {
+                (Some("summary"), _) => summary = Some(serde_json::from_str::<RawSummary>(line)?),
+                (Some("status"), Some(tell)) => {
+                    if let Some(progress) = progress(line, &mut is_counted) {
+                        tell(Some(progress));
+                    }
+                }
+                _ => {}
             }
             Ok(())
-        })?;
+        });
+        if let Some(tell) = on_progress {
+            tell(None);
+        }
+        let (code, errors) = result?;
         // Exit code 3 means a snapshot was made, but some files could not be read.
         let Some(summary) = summary.filter(|_| code == 0 || code == 3) else {
             return Err(failure("backup", &errors));
@@ -573,6 +634,21 @@ mod tests {
         let full = failure("backup", "write x: no space left on device");
         assert!(full.is::<DriveFull>());
         assert_eq!(format!("{full:#}"), "backup failed: the backup drive is full");
+    }
+
+    #[test]
+    fn progress_has_totals_only_once_everything_is_counted() {
+        let mut is_counted = false;
+        let mut read = |line| progress(line, &mut is_counted).unwrap();
+        let counting = r#"{"message_type":"status","percent_done":0.9,"total_files":10,"files_done":9,"total_bytes":100,"bytes_done":90}"#;
+        let early = read(counting);
+        assert_eq!((early.files, early.bytes, early.total_files, early.total_bytes), (9, 90, None, None));
+        let counted = r#"{"message_type":"status","seconds_remaining":60,"total_files":1000,"files_done":20,"total_bytes":9000,"bytes_done":200}"#;
+        let later = read(counted);
+        assert_eq!((later.total_files, later.total_bytes, later.seconds_left), (Some(1000), Some(9000), Some(60)));
+        // A file grew after it was counted, and restic has no more guesses.
+        let end = read(r#"{"total_files":1000,"files_done":1000,"total_bytes":9000,"bytes_done":9100}"#);
+        assert_eq!((end.total_bytes, end.seconds_left), (Some(9100), None));
     }
 
     #[test]

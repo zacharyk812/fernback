@@ -81,6 +81,16 @@ private struct HealthHeader: View {
     private var isWell: Bool { health == .protected || health == .noBackupYet }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            summary
+            if status.phase == .backingUp { BackupProgress(status: status) }
+        }
+        .padding(.horizontal, isCompact ? 2 : 8)
+        .padding(.vertical, 6)
+        .card(tint: isWell ? .fern : .orange)
+    }
+
+    private var summary: some View {
         HStack(spacing: isCompact ? 14 : 20) {
             GrowingFrond(isGrowing: status.phase.isWorking, growth: health == .noBackupYet ? 0.45 : 1)
                 .foregroundStyle(isWell ? AnyShapeStyle(Color.fern) : AnyShapeStyle(.secondary))
@@ -100,14 +110,28 @@ private struct HealthHeader: View {
                 .controlSize(.large)
                 .disabled(!model.canBackUp)
         }
-        .padding(.horizontal, isCompact ? 2 : 8)
-        .padding(.vertical, 6)
-        .card(tint: isWell ? .fern : .orange)
     }
 
     private var times: String {
         [status.lastBackup.map { "Last backup: \($0.finderStyle)" }, status.nextBackup.map { "Next backup: \($0.finderStyle)" }]
             .compactMap(\.self).joined(separator: "\n")
+    }
+}
+
+private struct BackupProgress: View {
+    let status: AgentStatus
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ProgressView(value: status.progress?.fraction).progressViewStyle(.linear).accessibilityLabel("Backup progress")
+            if let progress = status.progress {
+                Text(progress.summary).monospacedDigit().foregroundStyle(.secondary)
+            }
+            if status.lastBackup == nil {
+                Text("You can keep using your Mac, and close this window.").foregroundStyle(.secondary)
+            }
+        }
+        .font(.callout)
     }
 }
 

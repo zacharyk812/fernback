@@ -4,7 +4,7 @@ Everything grows back.
 
 Fernback is an open source backup app for Mac and Windows, with a Linux app planned later. It aims to be as easy as Time Machine, and to regularly prove that your files can be restored.
 
-> **Status: early prototype.** There is a [command line prototype](agent/README.md) and an unfinished [Mac app](apps/mac/README.md). Don't rely on this for your backups.
+> **Status: early prototype.** The [Mac app](apps/mac/README.md), [Windows app](apps/windows/README.md), and [command line](agent/README.md) work, but there is no release yet. Don't rely on this for your backups.
 
 ## What it will do
 
