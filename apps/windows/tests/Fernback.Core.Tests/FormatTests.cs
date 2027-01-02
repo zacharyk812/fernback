@@ -27,6 +27,22 @@ public class FormatTests
         Assert.AreEqual(expected.Replace(' ', ' '), Format.Moment(At(hoursAgo), Now).Replace('\u202f', ' '));
 
     [TestMethod]
+    [DataRow(1, "2:30 PM")]
+    [DataRow(24, "Dec 29")]
+    [DataRow(24 * 330, "Feb 3")]
+    [DataRow(24 * 331, "Feb 2, 2026")]
+    public void Dates_have_a_year_only_when_old(double hoursAgo, string expected) =>
+        Assert.AreEqual(expected, Format.Brief(At(hoursAgo), Now).Replace('\u202f', ' '));
+
+    [TestMethod]
+    public void January_shows_no_year_for_last_month()
+    {
+        var january = new DateTimeOffset(new DateTime(2027, 1, 2, 9, 0, 0, DateTimeKind.Local));
+        Assert.AreEqual("Dec 29", Format.Brief(At(24), january));
+        Assert.AreEqual("Nov 30", Format.Brief(At(24 * 30), january));
+    }
+
+    [TestMethod]
     [DataRow(-1, "just now")]
     [DataRow(0.5, "30 minutes ago")]
     [DataRow(1.9, "1 hour ago")]

@@ -11,7 +11,7 @@ cd apps/windows
 dotnet run --project src/Fernback.App -- --demo
 ```
 
-`--demo=problem`, `--demo=setup`, and `--demo=offline` show other situations. The demo has made-up files and never touches yours. Without `--demo`, the app looks for the real agent.
+`--demo=working`, `--demo=problem`, `--demo=setup`, and `--demo=offline` show other situations. The demo has made-up files and never touches yours. Without `--demo`, the app looks for the real agent.
 
 ## How it fits together
 

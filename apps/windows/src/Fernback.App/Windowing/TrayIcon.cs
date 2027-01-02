@@ -69,7 +69,7 @@ internal sealed unsafe class TrayIcon : IDisposable
             Level.Offline or Level.Neutral => "TrayOff",
             _ => "Tray",
         };
-        var tip = $"Fernback{(_session.Agent.IsDemo ? " demo" : "")}\n{summary.Title}\n{summary.Detail}";
+        var tip = $"Fernback{(_session.Agent.IsDemo ? " demo" : "")}\n{summary.Title}\n{summary.Tip}";
         return ($"{file}{(IsTaskbarLight() ? "Light" : "Dark")}.ico", tip.Length > 127 ? tip[..126] + "…" : tip);
     }
 

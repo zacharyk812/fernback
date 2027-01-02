@@ -37,7 +37,7 @@ public static class Format
             1 => "Yesterday",
             -1 => "Tomorrow",
             > 1 and < 7 => at.ToString("dddd", CultureInfo.CurrentCulture),
-            _ => at.ToString(at.Year == now.Year ? "MMM d" : "MMM d, yyyy", CultureInfo.CurrentCulture),
+            _ => Date(at, now),
         };
     }
 
@@ -78,8 +78,12 @@ public static class Format
     public static string Brief(long time, DateTimeOffset now)
     {
         var at = Local(time);
-        return at.ToString(at.Date == now.Date ? "t" : at.Year == now.Year ? "MMM d" : "MMM d, yyyy", CultureInfo.CurrentCulture);
+        return at.Date == now.Date ? at.ToString("t", CultureInfo.CurrentCulture) : Date(at, now);
     }
+
+    // In January, a date from last month needs no year. Only one that could be mistaken for a newer date does.
+    private static string Date(DateTimeOffset at, DateTimeOffset now) =>
+        at.ToString(Math.Abs((now.Date - at.Date).Days) > 330 ? "MMM d, yyyy" : "MMM d", CultureInfo.CurrentCulture);
 
     public static string FullDate(long time) => Local(time).ToString("f", CultureInfo.CurrentCulture);
 

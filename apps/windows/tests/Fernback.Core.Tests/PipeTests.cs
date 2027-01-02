@@ -50,6 +50,29 @@ public class PipeTests
     }
 
     [TestMethod]
+    public async Task Progress_reloads_nothing()
+    {
+        await using var server = new FakeAgentServer(new DemoAgent(DemoScene.Healthy, TimeProvider.System, TimeSpan.FromMilliseconds(400)), _name);
+        var session = NewSession(new PipeAgent(_name));
+        using var browse = new BrowseModel(session);
+        using var digest = new Digest(session);
+        using var overview = new OverviewModel(session, browse, digest);
+        _ = session.RunAsync(TestContext.CancellationToken);
+        await UntilAsync(() => browse is { HasSnapshots: true, Loader.IsLoading: false } && digest.Recent.Count > 0);
+
+        var seen = new List<(double Percent, int Requests, object Entries, object Folders, object Recent, object Moments)>();
+        overview.PropertyChanged += (_, _) =>
+        {
+            if (overview.Progress is { Percent: { } percent }) seen.Add((percent, server.Requests.Count, browse.Entries, overview.Folders, overview.Recent, overview.GoBackTo));
+        };
+        await session.BackUpAsync();
+        await UntilAsync(() => browse.Snapshots.Count == 91);
+        Assert.IsGreaterThan(5, seen.Count);
+        Assert.AreEqual(100, seen[^1].Percent);
+        Assert.HasCount(1, seen.Select(at => at with { Percent = 0 }).Distinct());
+    }
+
+    [TestMethod]
     public async Task Watching_follows_a_backup()
     {
         var agent = Demo();
@@ -57,7 +80,7 @@ public class PipeTests
         var phases = new List<Phase>();
         await foreach (var status in new PipeAgent(_name).WatchAsync(TestContext.CancellationToken))
         {
-            phases.Add(status.Phase);
+            if (phases.LastOrDefault() != status.Phase) phases.Add(status.Phase);
             if (phases.Count == 1) await agent.BackUpAsync(TestContext.CancellationToken);
             if (phases.Count == 3) break;
         }

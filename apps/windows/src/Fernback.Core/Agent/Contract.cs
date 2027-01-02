@@ -40,6 +40,9 @@ public sealed record Entry
 /// <summary>How much is below a folder in the latest backup.</summary>
 public sealed record FolderSize(long Files, long Bytes);
 
+/// <summary>How far a full backup is. The totals are missing while it's still counting.</summary>
+public sealed record BackupProgress(long Files, long Bytes, long? TotalFiles, long? TotalBytes, long? SecondsLeft);
+
 public sealed record AgentStatus
 {
     public const int SupportedApiVersion = 1;
@@ -47,6 +50,7 @@ public sealed record AgentStatus
     public int ApiVersion { get; init; }
     public bool IsSetUp { get; init; }
     public Phase Phase { get; init; }
+    public BackupProgress? Progress { get; init; }
     public string? Repo { get; init; }
     public bool IsConnected { get; init; }
     public long? DriveFree { get; init; }

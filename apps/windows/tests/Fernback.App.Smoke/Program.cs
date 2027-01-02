@@ -28,10 +28,6 @@ Run("demo", "--demo", app =>
     app.Capture("overview");
     if (!isQuick)
     {
-        app.Click("Back up now");
-        app.FindStartingWith("Last backup 22 minutes ago", ControlType.Text);
-        app.Find("Backing up…");
-        app.Capture("overview-working");
         app.ScrollToEnd();
         app.Capture("overview-end");
     }
@@ -92,6 +88,13 @@ if (!isQuick)
 {
     Run("navigation", "--demo", CheckNavigation);
     Run("restore", "--demo", CheckSeveral);
+    Run("working", "--demo=working", app =>
+    {
+        app.Find("Backing up, 20%…");
+        app.Find("11.5 GB of 56.8 GB, about 30 minutes left");
+        app.ExpectButton("Back up now", isEnabled: false);
+        app.Capture("overview-working");
+    });
     Run("problem", "--demo=problem", app =>
     {
         app.Find("Your backup needs attention");
@@ -129,6 +132,8 @@ if (!isQuick)
         app.Find("Use the backup that's already there?");
         app.Capture("setup-existing");
         app.Click("Use this backup");
+        app.Find("You can keep using your PC, and close this window.");
+        app.Capture("overview-first");
         app.Find("Your files are protected");
     });
     Run("offline", "--demo=offline", app =>
@@ -280,8 +285,11 @@ void CheckSeveral(AppWindow app)
     Desktop.Click(day);
     app.FindStartingWith("Yesterday at", ControlType.Button);
 
+    // Progress comes in while the list keeps its place.
+    Desktop.Click(app.FindStartingWith("Budget.xlsx", ControlType.ListItem));
     app.Type("^+b");
-    app.Find("Backing up…");
+    app.FindStartingWith("Backing up, ", ControlType.Text);
+    Expect(app.FindStartingWith("Budget.xlsx", ControlType.ListItem).Current.HasKeyboardFocus, "Progress moved the keyboard focus.");
 }
 
 void FillPassword(AppWindow app)
