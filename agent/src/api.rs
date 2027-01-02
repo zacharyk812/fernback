@@ -2,7 +2,7 @@
 
 use crate::app::{Failure, View, drive_space, load_profile};
 use crate::catalog::{Entry, Incomplete, Point};
-use crate::engine::{Busy, Kind, Restic};
+use crate::engine::{Busy, Kind, Progress, Restic};
 use crate::service::{Orders, Phase, Problem, is_connected, load_status, next_backup, problems};
 use crate::setup;
 use anyhow::{Context, Result};
@@ -59,6 +59,7 @@ pub struct Hub {
     home: PathBuf,
     restic: PathBuf,
     orders: Mutex<Orders>,
+    progress: Mutex<Option<Progress>>,
     /// Sent when there's something for the agent to do.
     pub wake: Signal,
     /// Sent when the status has changed.
@@ -71,6 +72,7 @@ struct StatusReply {
     api_version: u32,
     is_set_up: bool,
     phase: Phase,
+    progress: Option<Progress>,
     repo: Option<PathBuf>,
     is_connected: bool,
     drive_free: Option<u64>,
@@ -225,6 +227,7 @@ impl Hub {
             home: home.to_owned(),
             restic: restic.to_owned(),
             orders: Mutex::default(),
+            progress: Mutex::default(),
             wake: Signal::default(),
             status: Signal::default(),
         })
@@ -233,6 +236,11 @@ impl Hub {
     /// Hands over what the user asked for since last time.
     pub fn take_orders(&self) -> Orders {
         std::mem::take(&mut hold(&self.orders))
+    }
+
+    pub fn show_progress(&self, progress: Option<Progress>) {
+        *hold(&self.progress) = progress;
+        self.status.send();
     }
 
     fn order(&self, change: impl FnOnce(&mut Orders)) {
@@ -259,6 +267,7 @@ impl Hub {
             api_version: 1,
             is_set_up,
             phase: status.phase,
+            progress: hold(&self.progress).clone().filter(|_| status.phase == Phase::BackingUp),
             repo,
             is_connected,
             drive_free: space.map(|s| s.0),

@@ -39,6 +39,7 @@ pub fn engine(binary: &Path, home: &Path, profile: &Profile) -> Result<Restic> {
         cache: home.join("cache"),
         password,
         computer: profile.computer.clone(),
+        on_progress: None,
     })
 }
 
