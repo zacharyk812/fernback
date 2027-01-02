@@ -17,11 +17,11 @@ extension Date {
         return formatter.localizedString(for: self, relativeTo: now)
     }
 
-    /// The time if it's today, or else the day: "14:02", "28 Dec", "28 Dec 2025".
+    /// The time if it's today, or else the day: "14:02", "28 Dec". With the year once the day alone could mislead.
     func briefly(from now: Date) -> String {
         let calendar = Calendar.current
         if calendar.isDate(self, inSameDayAs: now) { return formatted(date: .omitted, time: .shortened) }
-        if calendar.isDate(self, equalTo: now, toGranularity: .year) {
+        if abs(now.timeIntervalSince(self)) < 330 * 86_400 {
             return formatted(.dateTime.day().month(.abbreviated))
         }
         return formatted(.dateTime.day().month(.abbreviated).year())
@@ -88,6 +88,26 @@ extension Entry {
     }
 
     var sizeText: String { kind == .file ? size.fileSize : "--" }
+}
+
+extension AgentStatus.Progress {
+    /// Rounded down, so it never says 100% while there's still work.
+    var percent: String? { fraction.map { min(Int($0 * 100), 99).formatted(.percent) } }
+
+    var summary: String {
+        guard let totalBytes else { return "\(files.formatted()) \(files == 1 ? "file" : "files") checked so far" }
+        let amount = "\(bytes.fileSize) of \(totalBytes.fileSize)"
+        return secondsLeft.map { "\(amount), \(Self.timeLeft($0))" } ?? amount
+    }
+
+    /// Rough on purpose, since the guess is.
+    static func timeLeft(_ seconds: Int) -> String {
+        let minutes = (Double(seconds) / 60).rounded()
+        if seconds < 60 { return "less than a minute left" }
+        if minutes < 5 { return minutes == 1 ? "about 1 minute left" : "about \(Int(minutes)) minutes left" }
+        if minutes <= 90 { return "about \(Int((minutes / 5).rounded()) * 5) minutes left" }
+        return "about \(Int((minutes / 60).rounded())) hours left"
+    }
 }
 
 extension AgentStatus {

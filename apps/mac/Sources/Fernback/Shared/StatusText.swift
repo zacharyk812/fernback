@@ -27,7 +27,7 @@ struct StatusText {
 
     private static func activity(_ status: AgentStatus, now: Date) -> String? {
         switch status.phase {
-        case .backingUp: "Backing up…"
+        case .backingUp: status.progress?.percent.map { "Backing up, \($0)…" } ?? "Backing up…"
         case .proving: "Testing a restore…"
         case .cleaningUp: "Removing old backups…"
         case .waitingForDrive: "Waiting for the backup drive"

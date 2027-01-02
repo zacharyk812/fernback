@@ -18,7 +18,9 @@ struct SocketClientTests {
     @Test func followsStatusUntilTheAgentStops() async throws {
         let server = try FakeServer { method, _, _ in
             #expect(method == "subscribe")
-            let busy = statusJSON.replacing("\"idle\"", with: "\"backing_up\"")
+            let busy = statusJSON.replacing("\"idle\"", with: """
+                "backing_up","progress":{"files":12,"bytes":250,"totalFiles":90,"totalBytes":1000,"secondsLeft":null}
+                """)
             return result(statusJSON) + [#"{"jsonrpc":"2.0","method":"status","params":\#(busy)}"#]
         }
         defer { server.stop() }
@@ -29,7 +31,10 @@ struct SocketClientTests {
         #expect(first.nextBackup == nil)
         #expect(first.problems == [.init(code: "no_recent_backup", message: "No backup for 3 days")])
         #expect(first.proofFailures == [.init(path: "/Users/ana/x", error: "was not restored")])
-        #expect(try await updates.next()?.phase == .backingUp)
+        #expect(first.progress == nil)
+        let next = try #require(try await updates.next())
+        #expect(next.phase == .backingUp)
+        #expect(next.progress == .init(files: 12, bytes: 250, totalBytes: 1000))
     }
 
     @Test func reportsWhenTheAgentGoesAway() async throws {

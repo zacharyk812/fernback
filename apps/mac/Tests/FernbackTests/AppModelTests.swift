@@ -138,6 +138,32 @@ struct ConnectionTests {
     }
 }
 
+struct DateTests {
+    @Test func showsTheYearOnlyWhenNeeded() throws {
+        let newYear = try Date("2027-01-02T12:00:00Z", strategy: .iso8601)
+        #expect(!newYear.addingTimeInterval(-9 * 86_400).briefly(from: newYear).contains("2026"))
+        #expect(newYear.addingTimeInterval(-360 * 86_400).briefly(from: newYear).contains("2026"))
+    }
+}
+
+struct ProgressTests {
+    @Test func neverClaimsTooMuch() {
+        typealias Progress = AgentStatus.Progress
+        #expect(Progress(files: 1, bytes: 90).percent == nil)
+        #expect(Progress(files: 1, bytes: 90).summary == "1 file checked so far")
+        #expect(Progress(files: 1, bytes: 999, totalBytes: 1000).percent == 99.formatted(.percent))
+        #expect(Progress(files: 1, bytes: 1000, totalBytes: 1000).percent == 99.formatted(.percent))
+        #expect(Progress(files: 0, bytes: 0, totalBytes: 0).fraction == nil)
+    }
+
+    @Test(arguments: [
+        (20, "less than a minute left"), (70, "about 1 minute left"), (200, "about 3 minutes left"),
+        (1860, "about 30 minutes left"), (5400, "about 90 minutes left"), (5500, "about 2 hours left"),
+    ]) func guessesRoughly(seconds: Int, text: String) {
+        #expect(AgentStatus.Progress.timeLeft(seconds) == text)
+    }
+}
+
 struct SetupModelTests {
     private func setup() async throws -> (AppModel, SetupModel, Task<Void, Never>) {
         let model = AppModel(mode: .demo(.new))
