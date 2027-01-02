@@ -9,7 +9,7 @@ Fernback copia tus archivos cada hora en un disco tuyo y conserva las versiones 
 
 ## Qué necesitas
 
-- Un Mac, un PC con Windows o un equipo con Linux. Primero llega la app para Mac y después la de Windows. En Linux, por ahora, Fernback funciona en la terminal
+- Un Mac, un PC con Windows o un equipo con Linux. En Linux, por ahora, Fernback funciona en la terminal
 - Un disco externo con más espacio libre del que ocupan los archivos que quieres copiar. Con el doble irás con holgura
 - Una contraseña que no vayas a perder
 
@@ -22,7 +22,7 @@ Fernback copia tus archivos cada hora en un disco tuyo y conserva las versiones 
 
 > Nadie puede abrir la copia de seguridad sin la contraseña, ni siquiera quienes hacemos Fernback. Anótala y guárdala en algún lugar que no sea este equipo.
 
-La primera copia lo incluye todo, así que es la que más tarda. Después, Fernback guarda solo lo que ha cambiado.
+La primera copia lo incluye todo, así que es la que más tarda. La app muestra cuánto lleva, y puedes seguir usando el equipo. Después, Fernback guarda solo lo que ha cambiado.
 
 ## Comprueba que funciona
 

@@ -82,7 +82,7 @@ footer a:hover { color: var(--ink) }
 .switch { display: inline-flex; gap: 2px; padding: 3px; background: var(--panel); border-radius: 12px }
 .switch button { font-size: 15px; line-height: 1.5; color: var(--soft); background: none; border: 0; border-radius: 9px; padding: 7px 14px; cursor: pointer; transition: background-color .16s, color .16s }
 .switch button:hover { color: var(--ink) }
-.switch [aria-pressed="true"] { color: var(--ink); background: var(--raised); box-shadow: 0 1px 2px rgb(0 30 12 / .14) }
+:is([data-os="mac"] [data-show="mac"], [data-os="windows"] [data-show="windows"], [data-os="linux"] [data-show="linux"]) { color: var(--ink); background: var(--raised); box-shadow: 0 1px 2px rgb(0 30 12 / .14) }
 .shot img { width: 100%; border-radius: 20px; box-shadow: 0 0 0 1px var(--line), 0 24px 48px -24px rgb(0 30 12 / .22) }
 .shot .note { text-align: center }
 .terminal { font-size: 15px; line-height: 1.6; padding: 28px 30px; margin: 0; border-radius: 16px; background: light-dark(#13201a, #19261d); color: #dbe7dc; overflow-x: auto; scrollbar-color: #3d5245 transparent }

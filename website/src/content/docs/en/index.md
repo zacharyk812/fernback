@@ -9,7 +9,7 @@ Fernback copies your files to a drive you own, every hour, and keeps old version
 
 ## What you need
 
-- A Mac, a Windows PC, or Linux. The Mac app comes first, then Windows. On Linux, Fernback works in the terminal for now
+- A Mac, a Windows PC, or Linux. On Linux, Fernback works in the terminal for now
 - An external drive with more free space than the files you want to back up. Twice as much is comfortable
 - A password you won't lose
 
@@ -22,7 +22,7 @@ Fernback copies your files to a drive you own, every hour, and keeps old version
 
 > Nobody can open the backup without the password, including the people who make Fernback. Write it down and keep it somewhere other than this computer.
 
-The first backup copies everything, so it takes the longest. After that, Fernback saves only what changed.
+The first backup copies everything, so it takes the longest. The app shows how far it is, and you can keep using your computer. After that, Fernback saves only what changed.
 
 ## Check that it works
 
