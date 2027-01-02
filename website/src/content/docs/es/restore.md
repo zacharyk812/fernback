@@ -25,6 +25,12 @@ Restaurar crea una copia. Nunca sobrescribe ni cambia nada de lo que ya está ah
 
 </div>
 
+<div class="only-linux">
+
+Todavía no hay app para Linux. Con la [línea de comandos](/docs/command-line/) puedes hacer lo mismo.
+
+</div>
+
 ## Encuéntralo
 
 - **Explora** tus carpetas tal como estaban en un momento anterior

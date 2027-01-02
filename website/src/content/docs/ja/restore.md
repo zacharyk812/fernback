@@ -25,6 +25,12 @@ description: ファイルやフォルダの古いバージョンを見つけて�
 
 </div>
 
+<div class="only-linux">
+
+Linux版のアプリはまだありません。[コマンドライン](/docs/command-line/)で同じことができます。
+
+</div>
+
 ## 見つける
 
 - 以前の時点のフォルダを**閲覧**する

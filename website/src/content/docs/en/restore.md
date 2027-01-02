@@ -25,6 +25,12 @@ Restoring makes a copy. It never overwrites or changes anything that's already t
 
 </div>
 
+<div class="only-linux">
+
+There's no Linux app yet. The [command line](/docs/command-line/) can do the same.
+
+</div>
+
 ## Find it
 
 - **Browse** your folders as they were at an earlier time

@@ -25,6 +25,12 @@ Une restauration crée une copie. Elle n’écrase et ne modifie jamais ce qui e
 
 </div>
 
+<div class="only-linux">
+
+Il n’y a pas encore d’app pour Linux. La [ligne de commande](/docs/command-line/) permet de faire la même chose.
+
+</div>
+
 ## Retrouver le fichier
 
 - **Parcourez** vos dossiers tels qu’ils étaient à un moment passé

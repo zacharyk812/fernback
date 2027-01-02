@@ -25,6 +25,12 @@ Beim Wiederherstellen entsteht eine Kopie. Was schon da ist, wird nie überschri
 
 </div>
 
+<div class="only-linux">
+
+Für Linux gibt es noch keine App. Auf der [Kommandozeile](/docs/command-line/) geht es genauso.
+
+</div>
+
 ## Finden
 
 - **Sieh deine Ordner durch**, wie sie zu einem früheren Zeitpunkt waren
