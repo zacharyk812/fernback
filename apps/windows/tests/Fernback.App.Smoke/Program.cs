@@ -9,11 +9,25 @@ using Fernback.Core.Demo;
 using Fernback.Testing;
 
 // Usage: Fernback.App.Smoke <Fernback.exe> <picture folder> [quick | web]
+//    or: Fernback.App.Smoke <setup.exe> <picture folder> installer
 var (exe, folder, isQuick) = (Path.GetFullPath(args[0]), Path.GetFullPath(args[1]), args is [.., "quick"]);
 Directory.CreateDirectory(folder);
 var problems = new List<string>();
 Desktop.UseRealPixels();
 Desktop.AnnounceTheme();
+if (args is [.., "installer"])
+{
+    try
+    {
+        await new InstallerTest(exe, folder).RunAsync();
+    }
+    catch (Exception error) when (error is TimeoutException or InvalidOperationException or IOException or Win32Exception or AgentException)
+    {
+        problems.Add($"installer: {error.Message}");
+        Desktop.TakePicture(Path.Combine(folder, "failed.png"));
+    }
+    return Finish();
+}
 if (args is [.., "web"])
 {
     TakeWebPictures();
@@ -28,10 +42,6 @@ Run("demo", "--demo", app =>
     app.Capture("overview");
     if (!isQuick)
     {
-        app.Click("Back up now");
-        app.FindStartingWith("Last backup 22 minutes ago", ControlType.Text);
-        app.Find("Backing up…");
-        app.Capture("overview-working");
         app.ScrollToEnd();
         app.Capture("overview-end");
     }
@@ -92,6 +102,13 @@ if (!isQuick)
 {
     Run("navigation", "--demo", CheckNavigation);
     Run("restore", "--demo", CheckSeveral);
+    Run("working", "--demo=working", app =>
+    {
+        app.Find("Backing up, 20%…");
+        app.Find("11.5 GB of 56.8 GB, about 30 minutes left");
+        app.ExpectButton("Back up now", isEnabled: false);
+        app.Capture("overview-working");
+    });
     Run("problem", "--demo=problem", app =>
     {
         app.Find("Your backup needs attention");
@@ -103,6 +120,11 @@ if (!isQuick)
         if (app.IsVisible) throw new InvalidOperationException("Closing the window didn't hide it.");
         Desktop.ClickTray("Fernback demo");
         if (!app.IsVisible) throw new InvalidOperationException("The notification area icon didn't bring the window back.");
+        Desktop.OpenTrayMenu("Fernback demo");
+        Desktop.PressKeys("q");
+        app.Find("Quit Fernback?");
+        app.Capture("quit");
+        app.Click("Keep backing up");
     });
     // Windows doesn't show notifications from apps that run as administrator, as CI does.
     Run("notification", "--demo=problem", app =>
@@ -129,6 +151,8 @@ if (!isQuick)
         app.Find("Use the backup that's already there?");
         app.Capture("setup-existing");
         app.Click("Use this backup");
+        app.Find("You can keep using your PC, and close this window.");
+        app.Capture("overview-first");
         app.Find("Your files are protected");
     });
     Run("offline", "--demo=offline", app =>
@@ -280,8 +304,11 @@ void CheckSeveral(AppWindow app)
     Desktop.Click(day);
     app.FindStartingWith("Yesterday at", ControlType.Button);
 
+    // Progress comes in while the list keeps its place.
+    Desktop.Click(app.FindStartingWith("Budget.xlsx", ControlType.ListItem));
     app.Type("^+b");
-    app.Find("Backing up…");
+    app.FindStartingWith("Backing up, ", ControlType.Text);
+    Expect(app.FindStartingWith("Budget.xlsx", ControlType.ListItem).Current.HasKeyboardFocus, "Progress moved the keyboard focus.");
 }
 
 void FillPassword(AppWindow app)

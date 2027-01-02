@@ -6,6 +6,8 @@ using Fernback.Core.Models;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.Windows.AppLifecycle;
+using Windows.ApplicationModel.Activation;
+using LaunchActivatedEventArgs = Microsoft.UI.Xaml.LaunchActivatedEventArgs;
 
 namespace Fernback.App;
 
@@ -31,11 +33,12 @@ public sealed partial class App : Application
         var session = NewSession();
         IPlaces places = _options.Demo is null ? new RealPlaces() : new DemoPlaces();
         _window = new MainWindow(session, places);
-        _tray = new TrayIcon(_window, session, exit: Quit);
+        var isInstalled = _options.Demo is null && AgentHost.IsInstalled;
+        _tray = new TrayIcon(_window, session, quit: () => _ = ConfirmQuitAsync(asks: isInstalled || session.Agent.IsDemo));
         _window.Closed += (_, _) => CleanUp();
-        _window.CanHide = () => session.Preferences.KeepInNotificationArea && _tray.IsShown;
+        _window.CanHide = () => isInstalled || _tray.IsShown;
 
-        _instance.Activated += (_, _) => _window.DispatcherQueue.TryEnqueue(_window.BringToFront);
+        _instance.Activated += (_, args) => _window.DispatcherQueue.TryEnqueue(() => OnOpenedAgain(args));
         _notifier = new Notifier(session.Agent.IsDemo, onOpened: () => _window.DispatcherQueue.TryEnqueue(_window.BringToFront));
         session.NewProblems += _notifier.Show;
 
@@ -44,8 +47,25 @@ public sealed partial class App : Application
         _clock.Tick += (_, _) => session.Refresh();
         _clock.Start();
 
+        if (isInstalled)
+        {
+            AgentHost.Start();
+            session.Changed += () => { if (session.State == AgentState.NotRunning) AgentHost.Start(); };
+        }
         _ = session.RunAsync(_stop.Token);
-        _window.Activate();
+        if (!_options.IsHidden) _window.Activate();
+    }
+
+    private void OnOpenedAgain(AppActivationArguments args)
+    {
+        var options = LaunchOptions.Parse(((args.Data as ILaunchActivatedEventArgs)?.Arguments ?? "").Split(' '));
+        if (options.IsQuit) Quit();
+        else if (!options.IsHidden) _window!.BringToFront();
+    }
+
+    private async Task ConfirmQuitAsync(bool asks)
+    {
+        if (!asks || await _window!.ConfirmQuitAsync()) Quit();
     }
 
     private Session NewSession()

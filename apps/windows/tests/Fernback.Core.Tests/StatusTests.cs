@@ -51,8 +51,35 @@ public class StatusTests
         var summary = Summarize(Healthy);
         Assert.AreEqual("Last backup 1 hour ago\nNext backup in 30 minutes", summary.Detail);
         Assert.AreEqual("Last backup: Today at 2:30 PM\nNext backup: Today at 4:00 PM", summary.Times.Replace('\u202f', ' '));
-        Assert.AreEqual("Making your first backup", Summarize(Healthy with { LastBackup = null, Phase = Phase.BackingUp }).Title);
+        var first = Summarize(Healthy with { LastBackup = null, Phase = Phase.BackingUp, Progress = new(18_400, 12_400_000_000, 90_000, 61_000_000_000, 1_860) });
+        Assert.AreEqual("Making your first backup", first.Title);
+        Assert.AreEqual("You can keep using your PC, and close this window.", first.Detail);
+        Assert.AreEqual("Backing up, 20%…", first.Tip);
     }
+
+    [TestMethod]
+    [DataRow(Phase.Idle, 50L, 100L, null, null, null)]
+    [DataRow(Phase.BackingUp, 50L, null, null, "1,200 files checked so far", "")]
+    [DataRow(Phase.BackingUp, 1_048_576L, 2_097_152L, null, "1 MB of 2 MB", "50%")]
+    [DataRow(Phase.BackingUp, 1_048_576L, 2_097_152L, 59L, "1 MB of 2 MB, less than a minute left", "50%")]
+    [DataRow(Phase.BackingUp, 2_097_152L, 2_097_152L, null, "2 MB of 2 MB", "99%")]
+    public void Progress_says_how_much_is_done(Phase phase, long bytes, long? total, long? left, string? expected, string? percent)
+    {
+        var progress = ProgressSummary.Create(Healthy with { Phase = phase, Progress = new(1_200, bytes, total is null ? null : 2_000, total, left) });
+        Assert.AreEqual(expected, progress?.Text);
+        Assert.AreEqual(percent, progress?.Whole);
+        Assert.AreEqual("", ProgressSummary.Create(Healthy with { Phase = Phase.BackingUp })!.Text);
+    }
+
+    [TestMethod]
+    [DataRow(20L, "less than a minute left")]
+    [DataRow(60L, "about 1 minute left")]
+    [DataRow(290L, "about 5 minutes left")]
+    [DataRow(8 * 60L, "about 10 minutes left")]
+    [DataRow(1_860L, "about 30 minutes left")]
+    [DataRow(90 * 60L, "about 90 minutes left")]
+    [DataRow(100 * 60L, "about 2 hours left")]
+    public void Time_left_is_rounded(long seconds, string expected) => Assert.AreEqual(expected, ProgressSummary.TimeLeft(seconds));
 
     [TestMethod]
     public void Problems_change_the_title_and_the_advice()
@@ -69,7 +96,7 @@ public class StatusTests
         const string json = """
             {"apiVersion":1,"isSetUp":true,"phase":"waiting_for_drive","repo":"E:\\Fernback","isConnected":false,"driveFree":null,
              "driveTotal":null,"sources":["C:\\Users\\ana"],"excludes":null,"lastBackup":1798660000,"nextBackup":null,"failures":2,
-             "error":"Drive is gone","proofFailures":[{"path":"/C/x","error":"was not restored"}],"problems":[{"code":"no_recent_backup","message":"No backup for 3 days"}],"somethingNew":{}}
+             "error":"Drive is gone","proofFailures":[{"path":"/C/x","error":"was not restored"}],"problems":[{"code":"no_recent_backup","message":"No backup for 3 days"}],"progress":{"files":1200,"bytes":48000000,"totalFiles":null,"totalBytes":null,"secondsLeft":null},"somethingNew":{}}
             """;
         var status = AgentStatus.Parse(JsonDocument.Parse(json).RootElement);
         Assert.AreEqual(Phase.WaitingForDrive, status.Phase);
@@ -77,6 +104,7 @@ public class StatusTests
         Assert.IsEmpty(status.Excludes);
         Assert.AreEqual(new(Problem.NoRecentBackup, "No backup for 3 days"), status.Problems.Single());
         Assert.IsNull(status.DriveFree);
+        Assert.AreEqual(new(1_200, 48_000_000, null, null, null), status.Progress);
     }
 
     [TestMethod]

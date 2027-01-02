@@ -43,6 +43,18 @@ internal sealed class Notifier : IDisposable
         }
     }
 
+    /// <summary>Removes what Windows keeps about this app's notifications.</summary>
+    public static void Forget()
+    {
+        try
+        {
+            AppNotificationManager.Default.UnregisterAll();
+        }
+        catch (COMException)
+        {
+        }
+    }
+
     public void Dispose()
     {
         if (_isReady) AppNotificationManager.Default.Unregister();

@@ -26,7 +26,8 @@ public sealed partial class SettingsPage : Page
         Model = new SettingsModel(_context.Session);
         Bindings.Update();
         Theme.SelectedIndex = (int)Preferences.Theme;
-        KeepIcon.IsOn = Preferences.KeepInNotificationArea;
+        _context.Window.Activated += OnWindowActivated;
+        ShowStartup();
         AppVersion.Text = $"Fernback {typeof(App).Assembly.GetName().Version?.ToString(3)}";
     }
 
@@ -37,7 +38,11 @@ public sealed partial class SettingsPage : Page
         DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => AddFolderButton.Focus(FocusState.Programmatic)); // Once the page is there.
     }
 
-    protected override void OnNavigatedFrom(NavigationEventArgs args) => Model.Dispose();
+    protected override void OnNavigatedFrom(NavigationEventArgs args)
+    {
+        _context!.Window.Activated -= OnWindowActivated;
+        Model.Dispose();
+    }
 
     private async void AddFolder()
     {
@@ -70,8 +75,24 @@ public sealed partial class SettingsPage : Page
         _context!.Window.ApplyTheme();
     }
 
-    private void OnKeepIconToggled(object sender, RoutedEventArgs args)
+    // It might have been changed in Windows' own settings meanwhile.
+    private void OnWindowActivated(object sender, WindowActivatedEventArgs args) => ShowStartup();
+
+    private void ShowStartup()
     {
-        if (Preferences.KeepInNotificationArea != KeepIcon.IsOn) Preferences.KeepInNotificationArea = KeepIcon.IsOn;
+        var startup = _context!.Window.Startup;
+        StartsAtSignIn.IsEnabled = startup.CanChange;
+        StartsAtSignIn.IsOn = startup.CanChange && startup.IsOn;
+        StartupNote.Text = !startup.CanChange ? "This works once Fernback is installed."
+            : startup.IsOn ? "It backs up in the background, without opening this window."
+            : "After you sign in, backups wait until you open Fernback.";
+    }
+
+    private void OnStartupToggled(object sender, RoutedEventArgs args)
+    {
+        var startup = _context!.Window.Startup;
+        if (!startup.CanChange || startup.IsOn == StartsAtSignIn.IsOn) return;
+        startup.IsOn = StartsAtSignIn.IsOn;
+        ShowStartup();
     }
 }

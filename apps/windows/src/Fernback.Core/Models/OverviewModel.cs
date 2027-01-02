@@ -24,6 +24,8 @@ public sealed class OverviewModel : Observable, IDisposable
     public StatusSummary Summary { get; private set; } = null!;
     public IReadOnlyList<Advice> Advice { get; private set; } = [];
     public bool IsWorking => StatusSummary.IsWorking(Status.Phase);
+    public ProgressSummary? Progress => ProgressSummary.Create(Status);
+    public bool HasProgress => Progress is not null;
     public bool CanBackUp => StatusSummary.CanBackUp(Status);
 
     /// <summary>Paths and messages worth a look, but not worth an interruption.</summary>

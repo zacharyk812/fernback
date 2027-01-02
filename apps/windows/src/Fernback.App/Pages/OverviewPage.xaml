@@ -83,6 +83,17 @@
                                 Style="{StaticResource SubtitleTextBlockStyle}"
                                 Text="{x:Bind Model.Summary.Title, Mode=OneWay}" />
                             <TextBlock Style="{StaticResource SecondaryBodyStyle}" Text="{x:Bind Model.Summary.Detail, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind Model.Summary.Times, Mode=OneWay}" />
+                            <ProgressBar
+                                Margin="0,8,0,4"
+                                AutomationProperties.Name="Backup progress"
+                                IsIndeterminate="{x:Bind Model.Progress.IsCounting, Mode=OneWay, FallbackValue=False}"
+                                Maximum="100"
+                                Visibility="{x:Bind Model.HasProgress, Mode=OneWay}"
+                                Value="{x:Bind Model.Progress.Value, Mode=OneWay, FallbackValue=0}" />
+                            <TextBlock
+                                Style="{StaticResource SecondaryCaptionStyle}"
+                                Text="{x:Bind Model.Progress.Text, Mode=OneWay, FallbackValue=''}"
+                                Visibility="{x:Bind Model.Progress.HasText, Mode=OneWay, FallbackValue=Collapsed}" />
                         </StackPanel>
                         <Button
                             Grid.Column="2"

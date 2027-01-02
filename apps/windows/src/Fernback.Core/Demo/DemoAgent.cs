@@ -5,7 +5,7 @@ using Fernback.Core.Models;
 
 namespace Fernback.Core.Demo;
 
-public enum DemoScene { Healthy, Problem, Setup, Offline }
+public enum DemoScene { Healthy, Working, Problem, Setup, Offline }
 
 /// <summary>A pretend agent with sample data. It never touches a real file.</summary>
 public sealed class DemoAgent : IAgent
@@ -116,8 +116,13 @@ public sealed class DemoAgent : IAgent
 
         async Task FinishAsync()
         {
-            await Task.Delay(_workTime, _time).ConfigureAwait(false);
-            Update(status => finish(status with { Phase = Phase.Idle, NextBackup = Now + Hour }));
+            const int steps = 8;
+            for (var step = 0; step <= steps; step++)
+            {
+                if (phase == Phase.BackingUp) Update(status => status with { Progress = SampleProgress((double)step / steps) });
+                await Task.Delay(_workTime / (steps + 1), _time).ConfigureAwait(false);
+            }
+            Update(status => finish(status with { Phase = Phase.Idle, Progress = null, NextBackup = Now + Hour }));
         }
     }
 
@@ -150,6 +155,7 @@ public sealed class DemoAgent : IAgent
             ProvenFiles = 50,
             LastCleanup = latest - 9 * Hour,
         };
+        if (_scene == DemoScene.Working) return healthy with { Phase = Phase.BackingUp, NextBackup = null, Progress = new(18_400, 12_400_000_000, 90_000, 61_000_000_000, 1_860) };
         return _scene != DemoScene.Problem ? healthy : healthy with
         {
             Phase = Phase.WaitingForDrive,
@@ -160,5 +166,12 @@ public sealed class DemoAgent : IAgent
             Unreadable = ["/C/Users/Ana/Documents/Mail archive.pst: is open in another app"],
             Problems = [new(Problem.NoRecentBackup, "No backup for 4 days"), new(Problem.Unreadable, "1 file or folder can't be read, so it isn't backed up")],
         };
+    }
+
+    private static BackupProgress SampleProgress(double done)
+    {
+        const long files = 90_000, bytes = 61_000_000_000;
+        return done == 0 ? new(1_200, 48_000_000, null, null, null) // Still counting.
+            : new((long)(files * done), (long)(bytes * done), files, bytes, (long)(2_300 * (1 - done)));
     }
 }

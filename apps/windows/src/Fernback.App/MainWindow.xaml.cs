@@ -27,9 +27,11 @@ public sealed partial class MainWindow : Window
     private Type? _page;
     private string? _fileFolder;
     private bool _isReady;
+    private bool _isAsking;
 
     public MainWindow(Session session, IPlaces places)
     {
+        Startup = new Startup(session.Agent.IsDemo);
         (Session, _places) = (session, places);
         Browse = new BrowseModel(session);
         Overview = new OverviewModel(session, Browse, new Digest(session));
@@ -70,6 +72,8 @@ public sealed partial class MainWindow : Window
     public BrowseModel Browse { get; }
     public OverviewModel Overview { get; }
 
+    public Startup Startup { get; }
+
     /// <summary>Whether closing the window should leave the notification area icon running.</summary>
     public Func<bool> CanHide { get; set; } = () => false;
 
@@ -79,6 +83,29 @@ public sealed partial class MainWindow : Window
         if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter) presenter.Restore();
         Activate();
         Native.SetForegroundWindow(WindowNative.GetWindowHandle(this));
+    }
+
+    /// <summary>Says what quitting means for backups, and asks if that's fine.</summary>
+    public async Task<bool> ConfirmQuitAsync()
+    {
+        BringToFront();
+        if (_isAsking) return false;
+        _isAsking = true;
+        while (!Root.IsLoaded) await Task.Delay(50); // It might never have been open.
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot,
+            RequestedTheme = Root.ActualTheme,
+            Title = "Quit Fernback?",
+            Content = $"Backups stop until you open Fernback again{(Startup.IsOn ? " or sign in to Windows" : "")}. To keep backing up, close the window instead.",
+            PrimaryButtonText = "Quit",
+            CloseButtonText = "Keep backing up",
+            DefaultButton = ContentDialogButton.Close,
+            Style = (Style)Application.Current.Resources["DefaultContentDialogStyle"],
+        };
+        var answer = await dialog.ShowAsync();
+        _isAsking = false;
+        return answer == ContentDialogResult.Primary;
     }
 
     public void ApplyTheme()

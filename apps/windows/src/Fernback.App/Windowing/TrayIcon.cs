@@ -10,20 +10,20 @@ namespace Fernback.App.Windowing;
 internal sealed unsafe class TrayIcon : IDisposable
 {
     private const uint IconMessage = Native.WmApp + 1;
-    private const nuint OpenCommand = 1, BackUpCommand = 2, SettingsCommand = 3, ExitCommand = 4;
+    private const nuint OpenCommand = 1, BackUpCommand = 2, SettingsCommand = 3, QuitCommand = 4;
 
     private readonly nint _hwnd;
     private readonly MainWindow _window;
     private readonly Session _session;
-    private readonly Action _exit;
+    private readonly Action _quit;
     private readonly GCHandle _self;
     private readonly uint _taskbarCreated = Native.RegisterWindowMessage("TaskbarCreated");
     private nint _icon;
     private (string File, string Tip) _shown;
 
-    public TrayIcon(MainWindow window, Session session, Action exit)
+    public TrayIcon(MainWindow window, Session session, Action quit)
     {
-        (_window, _session, _exit) = (window, session, exit);
+        (_window, _session, _quit) = (window, session, quit);
         _hwnd = WindowNative.GetWindowHandle((Window)window);
         _self = GCHandle.Alloc(this);
         Native.SetWindowSubclass(_hwnd, &OnMessage, 1, GCHandle.ToIntPtr(_self));
@@ -69,7 +69,7 @@ internal sealed unsafe class TrayIcon : IDisposable
             Level.Offline or Level.Neutral => "TrayOff",
             _ => "Tray",
         };
-        var tip = $"Fernback{(_session.Agent.IsDemo ? " demo" : "")}\n{summary.Title}\n{summary.Detail}";
+        var tip = $"Fernback{(_session.Agent.IsDemo ? " demo" : "")}\n{summary.Title}\n{summary.Tip}";
         return ($"{file}{(IsTaskbarLight() ? "Light" : "Dark")}.ico", tip.Length > 127 ? tip[..126] + "…" : tip);
     }
 
@@ -105,7 +105,7 @@ internal sealed unsafe class TrayIcon : IDisposable
             Native.AppendMenu(menu, Native.MfString | (StatusSummary.CanBackUp(status) ? 0 : Native.MfGrayed), BackUpCommand, "&Back up now");
         if (_session.Status is { IsSetUp: true }) Native.AppendMenu(menu, Native.MfString, SettingsCommand, "&Settings");
         Native.AppendMenu(menu, Native.MfSeparator, 0, null);
-        Native.AppendMenu(menu, Native.MfString, ExitCommand, "E&xit");
+        Native.AppendMenu(menu, Native.MfString, QuitCommand, "&Quit Fernback…");
 
         Native.SetForegroundWindow(_hwnd); // Without this, clicking elsewhere doesn't close the menu.
         var command = Native.TrackPopupMenuEx(menu, Native.TpmReturnCommand | Native.TpmRightButton, x, y, _hwnd, 0);
@@ -123,7 +123,7 @@ internal sealed unsafe class TrayIcon : IDisposable
                 _window.BringToFront();
                 _window.OpenSettings();
                 break;
-            case ExitCommand: _exit(); break;
+            case QuitCommand: _quit(); break;
         }
     });
 

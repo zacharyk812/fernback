@@ -29,10 +29,44 @@ internal static partial class Desktop
         Thread.Sleep(2000);
     }
 
-    public static void PressEscape()
+    public static void PressEscape() => PressKeys("{ESC}");
+
+    public static void PressKeys(string keys)
     {
-        System.Windows.Forms.SendKeys.SendWait("{ESC}");
+        System.Windows.Forms.SendKeys.SendWait(keys);
         Thread.Sleep(500);
+    }
+
+    /// <summary>Waits for something in a window of another program, such as the installer.</summary>
+    public static AutomationElement FindIn(string window, string name, ControlType type)
+    {
+        var clock = Stopwatch.StartNew();
+        string[] seen = [];
+        while (clock.Elapsed.TotalSeconds < 60)
+        {
+            Thread.Sleep(300);
+            try
+            {
+                var top = AutomationElement.RootElement.FindAll(TreeScope.Children, Condition.TrueCondition).Cast<AutomationElement>().FirstOrDefault(each => each.Current.Name.StartsWith(window, StringComparison.Ordinal));
+                if (top is null) continue;
+                var all = top.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, type)).Cast<AutomationElement>().ToArray();
+                seen = [.. all.Select(each => each.Current.Name)];
+                if (all.FirstOrDefault(each => each.Current.Name.Replace("&", "", StringComparison.Ordinal).StartsWith(name, StringComparison.Ordinal)) is { } found) return found;
+            }
+            catch (ElementNotAvailableException)
+            {
+            }
+        }
+        throw new TimeoutException($"Couldn't find “{name}” in {window}. It has “{string.Join("”, “", seen)}”.");
+    }
+
+    public static void TakePicture(string file)
+    {
+        Thread.Sleep(900);
+        var area = System.Windows.Forms.Screen.PrimaryScreen!.Bounds;
+        using var picture = new System.Drawing.Bitmap(area.Width, area.Height);
+        using (var graphics = System.Drawing.Graphics.FromImage(picture)) graphics.CopyFromScreen(area.Location, System.Drawing.Point.Empty, area.Size);
+        picture.Save(file, System.Drawing.Imaging.ImageFormat.Png);
     }
 
     /// <summary>Windows hides its notification panel from UI Automation, so look where it stores what the panel lists.</summary>
