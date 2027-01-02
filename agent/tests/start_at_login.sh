@@ -11,7 +11,12 @@ echo test > "$work/password"
 "$fernback" init --repo "$work/repo" --password-file "$work/password" "$work/files"
 "$fernback" agent install
 tries=0
-until "$fernback" status | grep -q "waiting for the next backup"; do
+# The agent also waits for a moment before its first backup, so look for both.
+is_done() {
+    now=$("$fernback" status) || return 1
+    case $now in *"Last backup:  never"*) return 1 ;; *"waiting for the next backup"*) return 0 ;; *) return 1 ;; esac
+}
+until is_done; do
     tries=$((tries + 1))
     if [ "$tries" -ge 60 ]; then
         "$fernback" status || true
